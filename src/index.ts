@@ -5,6 +5,7 @@ import { renderForCanvas } from "./html";
 import { buildExport } from "./export";
 import { countryOf, track } from "./analytics";
 import { addFile, crossSite, fileChanged, handleAccounts, HttpError, listFiles, workspaceAccess } from "./accounts";
+import { agentAccess, handleOAuth, unauthorized } from "./oauth";
 
 export { DesignFile };
 
@@ -42,7 +43,7 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const res = await route(request, env, ctx);
     const path = new URL(request.url).pathname;
-    if (res.status === 101 || !/^\/(f|api|e|w|join)\/|^\/(signin|account)$/.test(path)) return res;
+    if (res.status === 101 || !/^\/(f|api|e|w|join)\/|^\/(signin|account|oauth\/authorize)$/.test(path)) return res;
     const out = new Response(res.body, res);
     for (const [k, v] of Object.entries(PRIVATE_HEADERS)) out.headers.set(k, v);
     return out;
@@ -60,9 +61,18 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   }
 
   if (path === "/mcp" || path.startsWith("/mcp/")) return handleMcp(request, env, ctx);
+  // a workspace's own MCP server: the agent works there as the member who approved it (src/oauth.ts)
+  const wm = path.match(/^\/w\/([a-z0-9-]+)\/mcp\/?$/);
+  if (wm) {
+    const access = await agentAccess(request, env, wm[1]).catch(() => null);
+    if (!access) return unauthorized(url.origin, wm[1], !!request.headers.get("Authorization"));
+    return handleMcp(request, env, ctx, access);
+  }
+  const oauth = await handleOAuth(request, env, ctx, url);
+  if (oauth) return oauth;
 
   // team workspaces: sign-in, the account page, a workspace's settings and invite links share one page
-  if (/^\/(signin|account)\/?$|^\/w\/[a-z0-9-]+\/settings\/?$|^\/join\/[a-z0-9]+\/?$/.test(path)) {
+  if (/^\/(signin|account|oauth\/authorize)\/?$|^\/w\/[a-z0-9-]+\/settings\/?$|^\/join\/[a-z0-9]+\/?$/.test(path)) {
     return env.ASSETS.fetch(new Request(new URL("/account", url), request));
   }
   // the workspace's home (its files) is the same page; it asks /w/<slug>/api/files

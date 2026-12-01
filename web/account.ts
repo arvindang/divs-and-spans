@@ -1,6 +1,6 @@
 import { $, copy, escapeHtml as h, toast } from "./shared";
 
-/** One page for the team side: /signin, /account, /w/<slug> (its files), /w/<slug>/settings and /join/<token>. */
+/** One page for the team side: /signin, /account, /w/<slug> (its files), /w/<slug>/settings, /join/<token> and /oauth/authorize. */
 
 interface Workspace {
   slug: string;
@@ -64,7 +64,7 @@ const head = `<h1><a href="/" class="plain">Divs &amp; Spans <span>&lt;/&gt;</sp
 const render = (html: string) => {
   view.innerHTML = head + html;
 };
-const signInFirst = () => location.replace(`/signin?next=${encodeURIComponent(location.pathname)}`);
+const signInFirst = () => location.replace(`/signin?next=${encodeURIComponent(location.pathname + location.search)}`);
 
 /** Run a click/submit handler, showing its error instead of failing silently. */
 const guard =
@@ -239,10 +239,14 @@ async function files(slug: string) {
       <input name="name" placeholder="New file name" aria-label="File name" maxlength="120" autocomplete="off">
       <button class="btn primary" type="submit">New file</button>
     </form>
+    <h3>Connect your agent</h3>
+    <div class="field"><input id="mcpUrl" readonly value="${h(`${location.origin}/w/${slug}/mcp`)}" aria-label="Workspace MCP address"><button class="btn" id="copyMcp">Copy</button></div>
+    <p class="acct-note">Add it as a remote MCP server (Claude, Cursor, Codex). It asks you to sign in once, then works on this workspace's files as you.</p>
     <h3>Files${live.length ? ` · ${live.length}` : ""}</h3>
     <ul class="recent">${live.map((f) => row(f, day(f.updatedAt))).join("") || `<li class="muted acct-empty">No files yet. Make one, then give its link to your agent.</li>`}</ul>
     ${trashed.length ? `<h3>Deleted</h3><ul class="recent">${trashed.map((f) => row(f, `Deleted ${day(f.deletedAt!)}`)).join("")}</ul><p class="acct-note">Open one to restore it. They're erased 30 days after deletion.</p>` : ""}`);
 
+  $("#copyMcp").addEventListener("click", () => copy(`${location.origin}/w/${slug}/mcp`, "MCP address copied"));
   $("#newFile").addEventListener(
     "submit",
     guard(async (e: SubmitEvent) => {
@@ -408,6 +412,58 @@ async function join(token: string) {
   );
 }
 
+// ---------- /oauth/authorize ----------
+
+interface Consent {
+  client: { name: string; returnsTo: string };
+  user: { email: string; name: string };
+  asked: string | null;
+  workspaces: { slug: string; name: string }[];
+}
+
+/** An agent asks to work in a workspace as you. The worker hands this page the agent's request unchanged. */
+async function authorize() {
+  const query = location.search;
+  let d: Consent;
+  try {
+    d = await api<Consent>(`/api/oauth/authorize${query}`);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) return signInFirst();
+    throw e;
+  }
+  document.title = `Connect ${d.client.name} · Divs & Spans`;
+  const go = async (body: { workspace?: string; deny?: boolean }) => {
+    const { redirect } = await api<{ redirect: string }>("/api/oauth/authorize", "POST", { query, ...body });
+    render(`<p>${body.deny ? "Cancelled." : `Connected. Back to ${h(d.client.name)}…`}</p>`);
+    location.href = redirect;
+  };
+  if (!d.workspaces.length) {
+    render(`
+      <p><strong>${h(d.client.name)}</strong> wants to work in ${d.asked ? `the <strong>${h(d.asked)}</strong> workspace` : "one of your workspaces"}, but you aren't in ${d.asked ? "it" : "any yet"}.</p>
+      <p class="acct-note">Signed in as ${h(d.user.email)}. <a href="/account">Your workspaces</a></p>
+      <button class="btn" id="deny">Cancel</button>`);
+    $("#deny").addEventListener("click", guard(() => go({ deny: true })));
+    return;
+  }
+  const one = d.workspaces.length === 1 ? d.workspaces[0] : null;
+  render(`
+    <p><strong>${h(d.client.name)}</strong> wants to work on ${one ? `<strong>${h(one.name)}</strong>'s` : "a workspace's"} design files as you.</p>
+    <form id="consent">
+      ${one ? "" : `<select class="btn" name="workspace" aria-label="Workspace">${d.workspaces.map((w) => `<option value="${h(w.slug)}">${h(w.name)}</option>`).join("")}</select>`}
+      <button class="btn primary" type="submit">Allow</button>
+      <button class="btn" type="button" id="deny">Cancel</button>
+    </form>
+    <p class="acct-note">It can read, create and change the workspace's files and comments, as ${h(d.user.name || d.user.email)}. It goes back to <strong>${h(d.client.returnsTo)}</strong>. It loses access if you leave the workspace.</p>`);
+  $("#consent").addEventListener(
+    "submit",
+    guard((e: SubmitEvent) => {
+      e.preventDefault();
+      return go({ workspace: one?.slug ?? String(new FormData(e.target as HTMLFormElement).get("workspace")) });
+    }),
+  );
+  $("#deny").addEventListener("click", guard(() => go({ deny: true })));
+}
+
 // ---------- route ----------
 
 const path = location.pathname.replace(/\/$/, "");
@@ -426,5 +482,7 @@ const done =
           ? Promise.resolve(notInWorkspace())
         : (m = path.match(/^\/join\/([a-z0-9]+)$/))
           ? join(m[1])
+          : path === "/oauth/authorize"
+            ? authorize()
           : Promise.resolve(render(`<p>Page not found.</p>`));
 done.catch((e) => render(`<p>${h(e instanceof Error ? e.message : String(e))}</p><p class="acct-note"><a href="">Try again</a></p>`));

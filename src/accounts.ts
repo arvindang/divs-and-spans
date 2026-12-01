@@ -41,7 +41,7 @@ export type Role = "owner" | "member";
 const json = (data: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers } });
 
-async function sha256(s: string): Promise<string> {
+export async function sha256(s: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -67,7 +67,7 @@ const domainOf = (email: string) => email.slice(email.lastIndexOf("@") + 1);
 /** Where to go after signing in: only paths on this site. */
 const safeNext = (next: unknown) => {
   const s = String(next ?? "");
-  return /^\/(?![/\\])[\x21-\x7e]{0,200}$/.test(s) ? s : null;
+  return /^\/(?![/\\])[\x21-\x7e]{0,2000}$/.test(s) ? s : null;
 };
 
 /** Domains anyone can get an address at, so they can't be a workspace's join domain. */
@@ -205,6 +205,11 @@ export async function addFile(env: Env, access: Access, id: string, name: string
   await env.DB.prepare("INSERT INTO files (id, workspace_id, name, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
     .bind(id, access.workspace.id, name, access.userId, now, now)
     .run();
+}
+
+/** Whether a file is in the workspace (trashed ones count). */
+export async function hasWorkspaceFile(env: Env, workspaceId: string, fileId: string) {
+  return !!(await env.DB.prepare("SELECT 1 FROM files WHERE id = ? AND workspace_id = ?").bind(fileId, workspaceId).first());
 }
 
 /** Keeps the file list current after a change made through the workspace: a rename, the trash, or any other edit. */
