@@ -6,6 +6,13 @@ No design tooling on purpose. No layers, shapes, or pen. The canvas renders and 
 
 Live: https://divsandspans.com · MCP at `https://divsandspans.com/mcp` (the original `divs-and-spans.arvindang.workers.dev` still works; `www` redirects to the apex)
 
+## Pricing
+
+- **Free, $0.** Files at public links, no sign-in. Anyone with a link can view and edit, and agents have no usage caps.
+- **Team, $99/month for the whole team.** A private workspace with unlimited people and agents, and its own MCP server that agents sign in to. 14 days free without a card. See [Team workspaces](#team-workspaces).
+
+The home page shows both at `/#pricing`.
+
 ## Run it
 
 ```sh
@@ -60,7 +67,7 @@ Canvas (web/) ──► /api/files/:id/...  ──►  DesignFile Durable Object
 
 ## Analytics
 
-Events go to Workers Analytics Engine (dataset `divs_and_spans_events`, layout in `src/analytics.ts`): every MCP tool call (outcome, latency, bytes, lint warnings), MCP client connects, files created, people's comment actions (create, reply, resolve, …; never the text), and one event per canvas connection with an anonymous random viewer id, time open and engaged time (visible tab, input in the last 2 minutes). File ids are hashed before they're written, and frame HTML is never recorded.
+Events go to Workers Analytics Engine (dataset `divs_and_spans_events`, layout in `src/analytics.ts`): every MCP tool call (outcome, latency, bytes, lint warnings), MCP client connects, files created, people's comment actions (create, reply, resolve, …; never the text), team account events (sign-ins, workspaces, joins, agent approvals, checkout and subscription status; no ids or emails), and one event per canvas connection with an anonymous random viewer id, time open and engaged time (visible tab, input in the last 2 minutes). File ids are hashed before they're written, and frame HTML is never recorded.
 
 ```sh
 CF_ACCOUNT_ID=… CF_API_TOKEN=… npm run weekly   # token needs Account Analytics: Read + Workers Scripts: Read
@@ -95,11 +102,18 @@ Under 820px wide the tools move to a dock at the bottom: **Move** (one finger pa
 
 ## Team workspaces
 
-A paid tier for teams ($99/month, 14-day trial, unlimited people and agents). People sign in at `/signin` with an emailed link, create a workspace at `/account`, and keep its files at `/w/<workspace>`. Its files are private: `/w/<workspace>/f/<file>` opens only for signed-in members, and the public `/f/` link form can't reach them. Manage it at `/w/<workspace>/settings`: an invite link (`/join/<token>`, owners can replace or turn it off) and an optional rule that anyone with the owner's email domain can join. Agents connect to the workspace's own MCP server, `/w/<workspace>/mcp` (the workspace page shows it with a Copy button). It uses OAuth the way MCP clients expect: the first call answers 401 pointing at `/.well-known/oauth-protected-resource/w/<workspace>/mcp`, the client registers itself at `/oauth/register`, and a member approves it on `/oauth/authorize`. The agent then works on that workspace's files as that member, with the same tools as `/mcp`, and loses access when they leave. It can't open public files or another workspace's, and `/mcp` sends private links to the right server. Billing is Stripe: owners subscribe from the workspace's settings (Stripe Checkout; days left on the trial carry over) and manage the card, invoices and cancellation in Stripe's customer portal. When the trial or subscription ends, the workspace turns read-only: people and agents can still open and export its files, not change them. Free files are unchanged.
+The paid tier: $99/month per workspace, unlimited people and agents, 14 days free without a card. Free files at `/f/` are unchanged.
+
+- **Sign-in.** People sign in at `/signin` with an emailed link (no passwords) and create workspaces at `/account`.
+- **Private files.** A workspace's files live at `/w/<workspace>`, and `/w/<workspace>/f/<file>` opens only for signed-in members. The public `/f/` link form can't reach them, even with the file id.
+- **People.** `/w/<workspace>/settings` has an invite link (`/join/<token>`; owners can replace or turn it off), an optional rule that anyone with the owner's email domain can join, and owner/member roles.
+- **Agents.** Each workspace has its own MCP server, `/w/<workspace>/mcp` (the workspace page shows it with a Copy button). It uses OAuth the way MCP clients expect: the first call answers 401 pointing at `/.well-known/oauth-protected-resource/w/<workspace>/mcp`, the client registers itself at `/oauth/register`, and a member approves it on `/oauth/authorize`. The agent then works on that workspace's files as that member, with the same tools as `/mcp`, and loses access the moment they leave. It can't open public files or another workspace's, and `/mcp` points private links at the right server.
+- **Billing.** Owners subscribe from the workspace's settings through Stripe Checkout (days left on the trial carry over), then manage the card, invoices and cancellation in Stripe's customer portal. Stripe reports back through the webhook at `/api/stripe/webhook`.
+- **Read-only.** When the trial or subscription ends, nobody can change the workspace's files, people or agents. Everyone can still open, read and export them, and subscribing makes them editable again. A failed payment doesn't lock anything while Stripe retries.
 
 ## Not in the MVP yet
 
-Auth on free files (file ids are unguessable capability URLs; anyone with a link can edit or comment) · comment notifications, mentions and reactions · pasted images (R2) · screenshots for the agent · frame reordering on the canvas.
+Auth on free files (file ids are unguessable capability URLs; anyone with a link can edit or comment; teams use a workspace for privacy) · a list of a workspace's connected agents to revoke one by one · an owner switch for embeds of private files · comment notifications, mentions and reactions · pasted images (R2) · screenshots for the agent · frame reordering on the canvas.
 
 ## License
 

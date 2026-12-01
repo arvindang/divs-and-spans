@@ -31,7 +31,29 @@
     <ul class="recent" id="recent"></ul>
     <h3>MCP server</h3>
     <div class="field"><input id="mcpUrl" readonly><button class="btn" data-copy="mcpUrl">Copy</button></div>
-    <p class="home-team">Keeping a team's designs private? <a href="/account">Team workspaces</a></p>
+    <h3 id="pricing">Pricing</h3>
+    <div class="plans">
+      <section class="plan">
+        <h4>Free</h4>
+        <p class="price">$0</p>
+        <ul>
+          <li>Files at public links</li>
+          <li>Anyone with a link can view and edit</li>
+          <li>No sign-in, no caps on agents</li>
+        </ul>
+      </section>
+      <section class="plan plan-team">
+        <h4>Team</h4>
+        <p class="price">$99<span>/month</span></p>
+        <ul>
+          <li>Private files for your team</li>
+          <li>Unlimited people and agents</li>
+          <li>Agents sign in to your workspace's own MCP server</li>
+        </ul>
+        <a class="btn primary" href="/account">Start 14-day trial</a>
+      </section>
+    </div>
+    <p class="home-team">No card for the trial. If it lapses, files stay readable and exportable.</p>
   </div>
 </main>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
