@@ -10,9 +10,12 @@ Live: https://divsandspans.com · MCP at `https://divsandspans.com/mcp` (the ori
 
 ```sh
 npm install
+npm run db:migrate   # once, and after pulling new migrations/: sets up the local D1 database
 npm run dev          # http://localhost:8787  ·  MCP at http://localhost:8787/mcp
 npm run smoke        # in a second terminal: drives the MCP server end to end
 ```
+
+Team workspaces sign people in with an emailed link. Under `npm run dev` no mail is sent: the sign-in page shows the link instead.
 
 Deploy to Cloudflare:
 
@@ -21,7 +24,7 @@ npx wrangler login
 npm run deploy       # prints https://divs-and-spans.<you>.workers.dev
 ```
 
-The live site deploys itself: every push to `main` runs `.github/workflows/deploy.yml`, which typechecks, runs `wrangler deploy`, and then runs the smoke test against https://divsandspans.com. Pull requests get the typecheck only. The workflow needs a `CLOUDFLARE_API_TOKEN` secret (the "Edit Cloudflare Workers" token template) and a `CLOUDFLARE_ACCOUNT_ID` repo variable.
+The live site deploys itself: every push to `main` runs `.github/workflows/deploy.yml`, which typechecks, applies D1 migrations, runs `wrangler deploy`, and then runs the smoke test against https://divsandspans.com. Pull requests get the typecheck only. The workflow needs a `CLOUDFLARE_API_TOKEN` secret (the "Edit Cloudflare Workers" token template plus D1 Edit) and a `CLOUDFLARE_ACCOUNT_ID` repo variable.
 
 Then in Claude: **Settings → Connectors → Add custom connector** → `https://divs-and-spans.<you>.workers.dev/mcp`. Paste a file link into a chat with a task.
 
@@ -88,9 +91,13 @@ Every control shows its key as a keycap. On narrower screens the toolbar drops t
 
 Under 820px wide the tools move to a dock at the bottom: **Move** (one finger pans anywhere, two pinch to zoom, tap a frame to select it), **Select** (tap an element to select it and copy its link; frames scroll), **Flows**, **Notes** (the page: the selected frame's notes as a sheet above the dock), **Comment** (the speech bubble, with the open count: tap an element to comment, threads open as a sheet above the dock), a `‹ 2/5 ›` stepper that fits one frame at a time (tap the count to fit all), and **View** (theme, device, bezel, full height, zoom, Export, Connect). On touch, the pick bar has buttons in place of the modifier keys: **Parent** (Option-click), **+ Add** (Shift-click), **Go →** (follow the selected link), **Copy** and clear. The selected frame's Open ↗, Embed and Copy link sit above it. **Share** sends the selection's, frame's or file's link through the share sheet. **Trash** (in View) deletes the selected frame and restores deleted ones.
 
+## Team workspaces
+
+A paid tier for teams ($99/month, 14-day trial, unlimited people and agents). People sign in at `/signin` with an emailed link, create a workspace at `/account` and manage it at `/w/<workspace>/settings`: an invite link (`/join/<token>`, owners can replace or turn it off) and an optional rule that anyone with the owner's email domain can join. Built so far: accounts and membership. Still to come: private files under `/w/<workspace>`, the workspace's own MCP endpoint (OAuth), and Stripe billing. Free files are unchanged.
+
 ## Not in the MVP yet
 
-Auth (file ids are unguessable capability URLs for now; anyone with a link can edit or comment) · comment notifications, mentions and reactions · pasted images (R2) · screenshots for the agent · frame reordering on the canvas.
+Auth on free files (file ids are unguessable capability URLs; anyone with a link can edit or comment) · comment notifications, mentions and reactions · pasted images (R2) · screenshots for the agent · frame reordering on the canvas.
 
 ## License
 

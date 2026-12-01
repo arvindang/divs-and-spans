@@ -4,6 +4,7 @@ import { newFileId } from "./ids";
 import { renderForCanvas } from "./html";
 import { buildExport } from "./export";
 import { countryOf, track } from "./analytics";
+import { handleAccounts } from "./accounts";
 
 export { DesignFile };
 
@@ -11,6 +12,12 @@ export interface Env {
   DESIGN_FILES: DurableObjectNamespace<DesignFile>;
   ASSETS: Fetcher;
   EVENTS?: AnalyticsEngineDataset;
+  DB: D1Database;
+  EMAIL: SendEmail;
+  /** The sign-in address, on a domain set up in Cloudflare Email Service. Defaults to signin@divsandspans.com. */
+  EMAIL_FROM?: string;
+  /** Set only by `npm run dev`: sign-in links come back in the response instead of by email. */
+  DEV?: string;
 }
 
 const json = (data: unknown, status = 200) =>
@@ -35,7 +42,7 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const res = await route(request, env, ctx);
     const path = new URL(request.url).pathname;
-    if (res.status === 101 || !(path.startsWith("/f/") || path.startsWith("/api/") || path.startsWith("/e/"))) return res;
+    if (res.status === 101 || !/^\/(f|api|e|w|join)\/|^\/(signin|account)$/.test(path)) return res;
     const out = new Response(res.body, res);
     for (const [k, v] of Object.entries(PRIVATE_HEADERS)) out.headers.set(k, v);
     return out;
@@ -53,6 +60,16 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   }
 
   if (path === "/mcp" || path.startsWith("/mcp/")) return handleMcp(request, env, ctx);
+
+  // team workspaces: sign-in, the account page, a workspace's settings and invite links share one page
+  if (/^\/(signin|account)\/?$|^\/w\/[a-z0-9-]+\/settings\/?$|^\/join\/[a-z0-9]+\/?$/.test(path)) {
+    return env.ASSETS.fetch(new Request(new URL("/account", url), request));
+  }
+  // the workspace's own page (its files) arrives in phase 2; settings is all there is for now
+  let w = path.match(/^\/w\/([a-z0-9-]+)\/?$/);
+  if (w) return Response.redirect(`${url.origin}/w/${w[1]}/settings`, 302);
+  const accounts = await handleAccounts(request, env, ctx, url);
+  if (accounts) return accounts;
 
   // Canvas page for /f/<file> and /f/<file>/<frame>
   if (/^\/f\/[a-z0-9]+(\/[a-z0-9]+)?\/?$/.test(path)) {

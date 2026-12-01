@@ -15,6 +15,10 @@ export const newLockToken = () => randomId(20);
 export const newThreadId = () => randomId(10);
 export const newCommentId = () => randomId(10);
 export const newEmbedKey = () => randomId(16);
+export const newUserId = () => randomId(12);
+export const newWorkspaceId = () => randomId(12);
+/** Sign-in links, sessions and invite links. */
+export const newSecret = () => randomId(32);
 
 export interface ParsedLink {
   fileId: string;

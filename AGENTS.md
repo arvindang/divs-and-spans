@@ -7,7 +7,8 @@ Divs & Spans is a design canvas that LLMs draw on over MCP: the agent writes HTM
 ## Commands
 
 ```sh
-npm run dev         # wrangler dev on :8787 (also runs build:web and watches src/ and web/)
+npm run dev         # wrangler dev on :8787 (also runs build:web and watches src/ and web/); sets DEV, so sign-in links show on the page instead of being emailed
+npm run db:migrate  # apply migrations/ to the local D1 database (CI applies them to production before deploying)
 npm run smoke       # in a second terminal: end-to-end MCP run against :8787 (pass a base URL to target another host)
 npm run typecheck   # tsc for the worker (src/) and the canvas (web/), separate tsconfigs
 npm run build:web   # esbuild web/canvas.ts, web/home.ts, web/embed.ts -> public/js (gitignored, built by wrangler)
@@ -27,6 +28,7 @@ There is no unit test suite. Verification is `typecheck` plus `smoke` (scripts/s
 - **src/chrome.ts** holds the device chrome markup and CSS the canvas draws around frames. There is no server-side PNG rendering (it was removed to avoid Browser Run cost); people screenshot or share frame links.
 - **src/flows.ts** is imported by both the worker and the canvas (web/canvas.ts), so it must stay environment-neutral: no DOM globals, no node-html-parser. It works against a minimal `LinkNode`/`LinkRoot` shape.
 - **src/ids.ts**: all ids are random a-z0-9 (file 14, frame 8, element 6, lock 20). File ids are the only access control (capability URLs, no auth yet). `parseLink()` accepts full links, bare ids and `#a,b,c` multi-element fragments.
+- **src/accounts.ts** is team workspaces, in D1 (`env.DB`, schema in migrations/, one numbered SQL file per change, never edit an applied one): users, magic-link sign-in (only SHA-256 hashes of links and session tokens are stored; the `ds_session` cookie is HttpOnly, SameSite=Lax), workspaces at `/w/<slug>` (slugs never change), members (owner/member, a workspace always keeps an owner), invite links and domain join (only the owner's own, non-public email domain). `membership()` is what the private-file gate builds on. A workspace you aren't in answers 404, like one that doesn't exist. Mail goes through the `EMAIL` send_email binding (Cloudflare Email Service). wrangler dev sees the production host in `request.url`, so the API returns paths and the page adds its own origin. The pages (`/signin`, `/account`, `/w/<slug>/settings`, `/join/<token>`) are public/account.html + web/account.ts.
 - **src/analytics.ts** writes Workers Analytics Engine events. File ids are hashed and frame HTML is never recorded; keep it that way.
 - **web/** is the canvas client (plain TS, no framework), bundled to `public/js`. web/comments.ts is comment mode (pins drawn in screen space like flows, the thread popover, the panel); canvas.ts hands it a small host interface. Commenter identity (random animal name, id and edit key) lives in web/shared.ts `commenter()`, separate from the analytics `viewerId()`. canvas.ts is the bulk of it: frame iframes, element picking, flows overlay, devices (web/devices.ts), and the phone layout under 820px with its dock. `public/canvas.html` and `public/app.css` hold markup and styles.
 
@@ -35,4 +37,4 @@ There is no unit test suite. Verification is `typecheck` plus `smoke` (scripts/s
 - Frames never run script. The render route's CSP (`script-src 'none'`) is what enforces this; the canvas iframes need `allow-scripts` only for Safari, so don't loosen the CSP.
 - New canvas features get a keyboard shortcut and a visible `<kbd>` hint on their control (see the toolbar buttons in public/canvas.html), and the README's "Canvas keys" section is updated to match. Touch/phone equivalents go in the dock or pick bar.
 - Device chrome (bezels, status bar, Dynamic Island) is drawn in CSS; don't add Apple bezel images (license).
-- Not built yet: auth, comment notifications/mentions, pasted images (R2), an MCP screenshot tool for the agent (would need Browser Run again), frame reordering.
+- Not built yet: private workspace files and the workspace MCP endpoint (OAuth), Stripe billing, comment notifications/mentions, pasted images (R2), an MCP screenshot tool for the agent (would need Browser Run again), frame reordering.

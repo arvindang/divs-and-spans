@@ -13,12 +13,17 @@
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/*", "/mcp", "/mcp/*", "/f/*", "/e/*", "/oembed"]
+    "run_worker_first": ["/api/*", "/mcp", "/mcp/*", "/f/*", "/e/*", "/oembed", "/signin", "/account", "/w/*", "/join/*"]
   },
   "durable_objects": {
     "bindings": [{ "name": "DESIGN_FILES", "class_name": "DesignFile" }]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DesignFile"] }],
+  "d1_databases": [
+    { "binding": "DB", "database_name": "divs-and-spans", "database_id": "ba4e391a-2eb4-4404-8e8e-c49a264f837f", "migrations_dir": "migrations" }
+  ],
+  // sign-in links; the sending domain is set up in Cloudflare Email Service
+  "send_email": [{ "name": "EMAIL" }],
   "analytics_engine_datasets": [{ "binding": "EVENTS", "dataset": "divs_and_spans_events" }],
   "observability": { "enabled": true }
 }
