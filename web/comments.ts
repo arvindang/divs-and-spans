@@ -1,4 +1,4 @@
-import { $, authorColor, commenter, copy, escapeHtml, renameCommenter, toast, viewerId } from "./shared";
+import { $, authorColor, commenter, copy, escapeHtml, renameCommenter, scope, toast, viewerId } from "./shared";
 
 // ---------- types (mirror src/design-file.ts) ----------
 interface ThreadComment {
@@ -87,7 +87,7 @@ export function initComments(host: CommentsHost) {
   let wanted = new URLSearchParams(location.search).get("c");
 
   const api = async (path: string, method = "GET", body?: unknown) => {
-    const res = await fetch(`/api/files/${host.fileId}/comments${path}`, {
+    const res = await fetch(`${scope}/api/files/${host.fileId}/comments${path}`, {
       method,
       headers: body ? { "Content-Type": "application/json" } : {},
       body: body ? JSON.stringify(body) : undefined,
@@ -99,7 +99,7 @@ export function initComments(host: CommentsHost) {
   const failed = (err: unknown) => toast(escapeHtml((err as Error).message || "Couldn't save the comment"), 4000);
   const upsert = (t: Thread | null | undefined) => t && threads.set(t.id, t);
   const activeThread = () => (active && "id" in active ? threads.get(active.id) ?? null : null);
-  const linkTo = (t: Thread) => `${location.origin}/f/${host.fileId}${t.frameId ? `/${t.frameId}` : ""}?c=${t.id}`;
+  const linkTo = (t: Thread) => `${location.origin}${scope}/f/${host.fileId}${t.frameId ? `/${t.frameId}` : ""}?c=${t.id}`;
   const shown = (t: Thread) => t.status === filter || activeThread()?.id === t.id;
 
   // ---------- where a pin sits on screen ----------
@@ -248,7 +248,7 @@ export function initComments(host: CommentsHost) {
     formFor = "";
     const t = activeThread();
     const path = location.pathname;
-    history.replaceState(null, "", t ? `/f/${host.fileId}${t.frameId ? `/${t.frameId}` : ""}?c=${t.id}` : path + location.hash);
+    history.replaceState(null, "", t ? `${scope}/f/${host.fileId}${t.frameId ? `/${t.frameId}` : ""}?c=${t.id}` : path + location.hash);
     renderPopover();
     renderPanel();
     schedule();
@@ -463,7 +463,7 @@ export function initComments(host: CommentsHost) {
     open({ id });
     if (!t.frameId || !host.frameName(t.frameId)) return;
     host.select(t.frameId);
-    history.replaceState(null, "", `/f/${host.fileId}/${t.frameId}?c=${t.id}`);
+    history.replaceState(null, "", `${scope}/f/${host.fileId}/${t.frameId}?c=${t.id}`);
     const el = t.elementId ? host.primaryIframe(t.frameId)?.contentDocument?.querySelector(`[data-ds="${CSS.escape(t.elementId)}"]`) : null;
     if (el) {
       // scrollIntoView also scrolls the canvas page; undo that

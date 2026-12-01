@@ -1,6 +1,6 @@
 import { $, copy, escapeHtml as h, toast } from "./shared";
 
-/** One page for the team side: /signin, /account, /w/<slug>/settings and /join/<token>. */
+/** One page for the team side: /signin, /account, /w/<slug> (its files), /w/<slug>/settings and /join/<token>. */
 
 interface Workspace {
   slug: string;
@@ -14,6 +14,18 @@ interface Me {
   user: { id: string; email: string; name: string };
   workspaces: Workspace[];
   joinable: { slug: string; name: string }[];
+}
+interface FileRow {
+  id: string;
+  name: string;
+  updatedAt: number;
+  deletedAt: number | null;
+  by: string;
+}
+interface Files {
+  workspace: Workspace;
+  role: "owner" | "member";
+  files: FileRow[];
 }
 interface Member {
   id: string;
@@ -136,7 +148,7 @@ async function account() {
     <h3>Workspaces</h3>
     <ul class="recent">${
       me.workspaces
-        .map((w) => `<li><a href="/w/${w.slug}/settings"><span>${h(w.name)}</span><time>${w.role === "owner" ? "Owner" : "Member"}</time></a></li>`)
+        .map((w) => `<li><a href="/w/${w.slug}"><span>${h(w.name)}</span><time>${w.role === "owner" ? "Owner" : "Member"}</time></a></li>`)
         .join("") || `<li class="muted acct-empty">None yet.</li>`
     }</ul>
     ${
@@ -174,7 +186,7 @@ async function account() {
       "click",
       guard(async () => {
         const { slug } = await api<{ slug: string }>(`/api/workspaces/${b.dataset.join}/join`, "POST", {});
-        location.href = `/w/${slug}/settings`;
+        location.href = `/w/${slug}`;
       }),
     ),
   );
@@ -191,7 +203,53 @@ async function account() {
     guard(async (e: SubmitEvent) => {
       e.preventDefault();
       const res = await api<{ slug: string }>("/api/workspaces", "POST", { name: name.value, slug: slug.value });
-      location.href = `/w/${res.slug}/settings`;
+      location.href = `/w/${res.slug}`;
+    }),
+  );
+}
+
+// ---------- /w/<slug> ----------
+
+const notInWorkspace = () =>
+  render(`<p>This workspace doesn't exist, or you aren't in it. Ask a member for an invite link.</p><p class="acct-note"><a href="/account">Your workspaces</a></p>`);
+
+const day = (t: number) => new Date(t).toLocaleDateString();
+
+async function files(slug: string) {
+  let d: Files;
+  try {
+    d = await api<Files>(`/w/${slug}/api/files`);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) return signInFirst();
+    if (e instanceof ApiError && e.status === 404) return notInWorkspace();
+    throw e;
+  }
+  const w = d.workspace;
+  const live = d.files.filter((f) => !f.deletedAt);
+  const trashed = d.files.filter((f) => f.deletedAt);
+  const row = (f: FileRow, when: string) =>
+    `<li><a href="/w/${h(slug)}/f/${f.id}"${f.by ? ` title="Made by ${h(f.by)}"` : ""}><span>${h(f.name)}</span><time>${when}</time></a></li>`;
+  document.title = `${w.name} · Divs & Spans`;
+  render(`
+    <p class="acct-crumb"><a href="/account">Your workspaces</a> · <a href="/w/${h(slug)}/settings">Settings</a></p>
+    <h2 class="acct-title">${h(w.name)}</h2>
+    <p class="muted">Private to the workspace's members.</p>
+    ${trialLine(w)}
+    <form id="newFile">
+      <input name="name" placeholder="New file name" aria-label="File name" maxlength="120" autocomplete="off">
+      <button class="btn primary" type="submit">New file</button>
+    </form>
+    <h3>Files${live.length ? ` · ${live.length}` : ""}</h3>
+    <ul class="recent">${live.map((f) => row(f, day(f.updatedAt))).join("") || `<li class="muted acct-empty">No files yet. Make one, then give its link to your agent.</li>`}</ul>
+    ${trashed.length ? `<h3>Deleted</h3><ul class="recent">${trashed.map((f) => row(f, `Deleted ${day(f.deletedAt!)}`)).join("")}</ul><p class="acct-note">Open one to restore it. They're erased 30 days after deletion.</p>` : ""}`);
+
+  $("#newFile").addEventListener(
+    "submit",
+    guard(async (e: SubmitEvent) => {
+      e.preventDefault();
+      const name = String(new FormData(e.target as HTMLFormElement).get("name")).trim() || "Untitled";
+      const file = await api<{ path: string }>(`/w/${slug}/api/files`, "POST", { name });
+      location.href = file.path;
     }),
   );
 }
@@ -204,10 +262,7 @@ async function settings(slug: string) {
     d = await api<Detail>(`/api/workspaces/${slug}`);
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) return signInFirst();
-    if (e instanceof ApiError && e.status === 404) {
-      render(`<p>This workspace doesn't exist, or you aren't in it. Ask a member for an invite link.</p><p class="acct-note"><a href="/account">Your workspaces</a></p>`);
-      return;
-    }
+    if (e instanceof ApiError && e.status === 404) return notInWorkspace();
     throw e;
   }
   showSettings(slug, d);
@@ -219,7 +274,7 @@ function showSettings(slug: string, d: Detail) {
   const inviteLink = d.invitePath && location.origin + d.invitePath;
   document.title = `${w.name} · Divs & Spans`;
   render(`
-    <p class="acct-crumb"><a href="/account">Your workspaces</a></p>
+    <p class="acct-crumb"><a href="/account">Your workspaces</a> · <a href="/w/${h(w.slug)}">Files</a></p>
     ${
       owner
         ? `<form id="renameForm" class="acct-title"><input name="name" value="${h(w.name)}" aria-label="Workspace name" maxlength="80" required><button class="btn" type="submit">Rename</button></form>`
@@ -253,7 +308,7 @@ function showSettings(slug: string, d: Detail) {
         return `<li class="acct-row"><div><strong>${h(m.name || m.email)}</strong>${you ? ` <span class="muted">(you)</span>` : ""}${m.name ? `<br><span class="muted">${h(m.email)}</span>` : ""}</div><div class="acct-actions"><span class="muted">${m.role === "owner" ? "Owner" : "Member"}</span>${actions}</div></li>`;
       })
       .join("")}</ul>
-    <p class="acct-note">Private files and the workspace's MCP connection are next. Every person and agent is included.</p>`);
+    <p class="acct-note">Every person and agent is included.</p>`);
 
   const reload = (next: Detail) => showSettings(slug, next);
   $("#renameForm")?.addEventListener(
@@ -336,7 +391,7 @@ async function join(token: string) {
   const { workspace } = info;
   document.title = `Join ${workspace.name} · Divs & Spans`;
   if (info.member) {
-    render(`<p>You're already in <strong>${h(workspace.name)}</strong>.</p><a class="btn primary big" href="/w/${workspace.slug}/settings">Open workspace</a>`);
+    render(`<p>You're already in <strong>${h(workspace.name)}</strong>.</p><a class="btn primary big" href="/w/${workspace.slug}">Open workspace</a>`);
     return;
   }
   if (!info.signedIn) {
@@ -348,7 +403,7 @@ async function join(token: string) {
     "click",
     guard(async () => {
       const { slug } = await api<{ slug: string }>(`/api/join/${token}`, "POST", {});
-      location.href = `/w/${slug}/settings`;
+      location.href = `/w/${slug}`;
     }),
   );
 }
@@ -362,8 +417,13 @@ const done =
     ? Promise.resolve(signIn())
     : path === "/account"
       ? account()
-      : (m = path.match(/^\/w\/([a-z0-9-]+)\/settings$/))
+      : (m = path.match(/^\/w\/([a-z0-9-]+)$/))
+        ? files(m[1])
+        : (m = path.match(/^\/w\/([a-z0-9-]+)\/settings$/))
         ? settings(m[1])
+        : // the worker sends a file link here when you aren't in its workspace
+          path.match(/^\/w\/[a-z0-9-]+\/f\//)
+          ? Promise.resolve(notInWorkspace())
         : (m = path.match(/^\/join\/([a-z0-9]+)$/))
           ? join(m[1])
           : Promise.resolve(render(`<p>Page not found.</p>`));

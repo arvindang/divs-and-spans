@@ -1,4 +1,4 @@
-import { $, copy, escapeHtml, forgetFile, prefs, rememberFile, toast, viewerId, wireCopyButtons } from "./shared";
+import { $, copy, escapeHtml, forgetFile, prefs, rememberFile, scope, toast, viewerId, wireCopyButtons } from "./shared";
 import { linksIn, resolveLink } from "../src/flows";
 import { CHROME_CSS, CHROME_HTML } from "../src/chrome";
 import { initComments } from "./comments";
@@ -30,7 +30,7 @@ type Scheme = "light" | "dark";
 type ThemeMode = Scheme | "both";
 
 // ---------- state ----------
-const [, , fileId, initialFrameId] = location.pathname.split("/");
+const [, , fileId, initialFrameId] = location.pathname.slice(scope.length).split("/");
 const viewport = $("#viewport");
 const world = $("#world");
 
@@ -82,9 +82,9 @@ function deviceFromPins(fs: FrameSummary[]) {
 const schemes = (): Scheme[] => (themeMode === "both" ? ["light", "dark"] : [themeMode]);
 /** ⌘ on Apple devices, Ctrl elsewhere: the copy shortcuts follow the platform's own. */
 const MOD = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl+";
-const frameLink = (frameId: string, el?: string) => `${location.origin}/f/${fileId}/${frameId}${el ? `#${el}` : ""}`;
+const frameLink = (frameId: string, el?: string) => `${location.origin}${scope}/f/${fileId}/${frameId}${el ? `#${el}` : ""}`;
 /** The frame on its own page; with Both on, the page follows the viewer's system scheme. */
-const viewLink = (frameId: string) => `${location.origin}/f/${fileId}/${frameId}/view${themeMode === "both" ? "" : `?theme=${themeMode}`}`;
+const viewLink = (frameId: string) => `${location.origin}${scope}/f/${fileId}/${frameId}/view${themeMode === "both" ? "" : `?theme=${themeMode}`}`;
 
 // ---------- camera ----------
 function applyCamera() {
@@ -458,7 +458,7 @@ function select(id: string | null) {
   focusedEdge = null;
   for (const [fid, el] of frameEls) el.classList.toggle("selected", fid === id);
   renderStepper();
-  const path = id ? `/f/${fileId}/${id}` : `/f/${fileId}`;
+  const path = id ? `${scope}/f/${fileId}/${id}` : `${scope}/f/${fileId}`;
   if (location.pathname !== path) history.replaceState(null, "", path + (id && hashFor(id) ? `#${hashFor(id)}` : ""));
   scheduleFlows();
   notes.onSelect();
@@ -709,7 +709,7 @@ function setTargets(ts: Target[], focus: boolean) {
   scheduleFlows();
   const t = ts.at(-1);
   if (t) select(t.frameId);
-  history.replaceState(null, "", `/f/${fileId}${t ? `/${t.frameId}#${hashFor(t.frameId)}` : selectedFrame ? `/${selectedFrame}` : ""}`);
+  history.replaceState(null, "", `${scope}/f/${fileId}${t ? `/${t.frameId}#${hashFor(t.frameId)}` : selectedFrame ? `/${selectedFrame}` : ""}`);
   let found: { el: Element; iframe: HTMLIFrameElement } | null = null;
   forEachDoc((doc, fid, iframe) => {
     const el = markTargets(doc, fid);
@@ -932,7 +932,7 @@ addEventListener("resize", scheduleFlows);
 
 // ---------- rendering ----------
 function frameSrc(f: FrameSummary, scheme: Scheme) {
-  return `/api/files/${fileId}/frames/${f.id}/render?theme=${scheme}&v=${f.version}&t=${tokensVersion}`;
+  return `${scope}/api/files/${fileId}/frames/${f.id}/render?theme=${scheme}&v=${f.version}&t=${tokensVersion}`;
 }
 
 function buildFrameEl(f: FrameSummary) {
@@ -1350,7 +1350,7 @@ nameInput.addEventListener("keydown", (e) => {
 });
 nameInput.addEventListener("change", async () => {
   const name = nameInput.value.trim() || "Untitled";
-  await fetch(`/api/files/${fileId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
+  await fetch(`${scope}/api/files/${fileId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
   rememberFile(fileId, name);
   document.title = `${name} · Divs & Spans`;
 });
@@ -1389,7 +1389,7 @@ $("#viewBtn").addEventListener("click", () => {
 $("#shareBtn").addEventListener("click", async () => {
   const url = targets.length
     ? [...new Set(targets.map((t) => t.frameId))].map((fid) => frameLink(fid, hashFor(fid))).join("\n")
-    : selectedFrame ? frameLink(selectedFrame) : `${location.origin}/f/${fileId}`;
+    : selectedFrame ? frameLink(selectedFrame) : `${location.origin}${scope}/f/${fileId}`;
   const what = targets.length ? "the selected elements" : selectedFrame ? "this frame" : "this file";
   if (navigator.share && !url.includes("\n")) {
     try {
@@ -1417,10 +1417,13 @@ const togglePop = () => {
 };
 $("#connectBtn").addEventListener("click", togglePop);
 $("#emptyConnect").addEventListener("click", togglePop);
-($("#mcpUrl") as HTMLInputElement).value = `${location.origin}/mcp`;
-($("#fileUrl") as HTMLInputElement).value = `${location.origin}/f/${fileId}`;
-($("#tokensLink") as HTMLAnchorElement).href = `/api/files/${fileId}/tokens.css`;
-($("#exportZip") as HTMLAnchorElement).href = `/api/files/${fileId}/export.zip`;
+// a workspace's files are reached through its own MCP endpoint, never the public one
+($("#mcpUrl") as HTMLInputElement).value = `${location.origin}${scope}/mcp`;
+// "All files" is the workspace's list inside one
+if (scope) document.querySelectorAll<HTMLAnchorElement>('a[href="/"]').forEach((a) => (a.href = scope));
+($("#fileUrl") as HTMLInputElement).value = `${location.origin}${scope}/f/${fileId}`;
+($("#tokensLink") as HTMLAnchorElement).href = `${scope}/api/files/${fileId}/tokens.css`;
+($("#exportZip") as HTMLAnchorElement).href = `${scope}/api/files/${fileId}/export.zip`;
 $("#exportZip").addEventListener("click", () => {
   closeExport();
   toast("Downloading every frame as a zip");
@@ -1434,7 +1437,7 @@ $("#exportBtn").addEventListener("click", () => {
   closeEmbed();
   closeViewSheet();
 });
-$("#promptEx").textContent = `${location.origin}/f/${fileId}\nDesign the home screen for …`;
+$("#promptEx").textContent = `${location.origin}${scope}/f/${fileId}\nDesign the home screen for …`;
 wireCopyButtons();
 
 // ---------- trash ----------
@@ -1452,7 +1455,7 @@ const deleteFileBtn = $("#deleteFileBtn");
 const undoStack: string[] = [];
 
 async function fileApi<T = any>(path: string, method = "GET"): Promise<T> {
-  const res = await fetch(`/api/files/${fileId}${path}`, { method });
+  const res = await fetch(`${scope}/api/files/${fileId}${path}`, { method });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
   return body as T;
@@ -1554,7 +1557,7 @@ function syncEmbed() {
   ($("#embedUrl") as HTMLInputElement).value = embedLink();
   ($("#embedPreview") as HTMLAnchorElement).href = embedLink();
 }
-const embedApi = (frameId: string) => `/api/files/${fileId}/embeds${frameId ? `/${frameId}` : ""}`;
+const embedApi = (frameId: string) => `${scope}/api/files/${fileId}/embeds${frameId ? `/${frameId}` : ""}`;
 function closeEmbed() {
   embedPop.hidden = true;
   embedFor = null;
@@ -1662,7 +1665,7 @@ let retry = 0;
 const device = matchMedia("(pointer: coarse)").matches ? "touch" : "desktop";
 function connect() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  ws = new WebSocket(`${proto}://${location.host}/api/files/${fileId}/ws?v=${viewerId()}&d=${device}`);
+  ws = new WebSocket(`${proto}://${location.host}${scope}/api/files/${fileId}/ws?v=${viewerId()}&d=${device}`);
   ws.addEventListener("open", () => {
     retry = 0;
     setLive(true);
@@ -1734,9 +1737,10 @@ function setName(name: string) {
 }
 
 async function load() {
-  const res = await fetch(`/api/files/${fileId}`);
+  const res = await fetch(`${scope}/api/files/${fileId}`);
+  if (res.status === 401) return location.replace(`/signin?next=${encodeURIComponent(location.pathname)}`);
   if (res.status === 404) {
-    document.body.innerHTML = `<main class="home"><div class="home-card"><h1>File not found</h1><p>This link doesn't point to a design file. <a href="/">Create one</a>.</p></div></main>`;
+    document.body.innerHTML = `<main class="home"><div class="home-card"><h1>File not found</h1><p>This link doesn't point to a design file. <a href="${scope || "/"}">${scope ? "All files" : "Create one"}</a>.</p></div></main>`;
     ws?.close();
     return;
   }
@@ -1760,7 +1764,7 @@ async function load() {
 
 addEventListener("hashchange", () => {
   const id = location.hash.slice(1);
-  const fid = location.pathname.split("/")[3] || selectedFrame;
+  const fid = location.pathname.slice(scope.length).split("/")[3] || selectedFrame;
   if (id && fid) setTargets(id.split(",").map((elementId) => ({ frameId: fid, elementId })), true);
 });
 

@@ -93,7 +93,7 @@ Under 820px wide the tools move to a dock at the bottom: **Move** (one finger pa
 
 ## Team workspaces
 
-A paid tier for teams ($99/month, 14-day trial, unlimited people and agents). People sign in at `/signin` with an emailed link, create a workspace at `/account` and manage it at `/w/<workspace>/settings`: an invite link (`/join/<token>`, owners can replace or turn it off) and an optional rule that anyone with the owner's email domain can join. Built so far: accounts and membership. Still to come: private files under `/w/<workspace>`, the workspace's own MCP endpoint (OAuth), and Stripe billing. Free files are unchanged.
+A paid tier for teams ($99/month, 14-day trial, unlimited people and agents). People sign in at `/signin` with an emailed link, create a workspace at `/account`, and keep its files at `/w/<workspace>`. Its files are private: `/w/<workspace>/f/<file>` opens only for signed-in members, and the public `/f/` link form can't reach them. Manage it at `/w/<workspace>/settings`: an invite link (`/join/<token>`, owners can replace or turn it off) and an optional rule that anyone with the owner's email domain can join. Built so far: accounts, membership and private files made from the web. Still to come: the workspace's own MCP endpoint (OAuth), so agents can reach private files, and Stripe billing. Free files are unchanged.
 
 ## Not in the MVP yet
 

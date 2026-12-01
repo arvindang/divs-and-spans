@@ -5,7 +5,7 @@ import { countryOf, track } from "./analytics";
 /**
  * Team workspaces: people sign in with an emailed link, belong to workspaces,
  * and join by invite link or by their email domain. Lives in D1 (env.DB).
- * Design files in a workspace (phase 2) stay in their Durable Objects.
+ * Design files in a workspace stay in their Durable Objects; D1 lists them.
  */
 
 const DAY = 86_400_000;
@@ -125,7 +125,7 @@ const toWorkspace = (r: WorkspaceRow): Workspace => ({
   trialEndsAt: r.trial_ends_at,
 });
 
-/** The workspace at /w/<slug> and the user's role in it (null when they aren't a member). Phase 2's file gate builds on this. */
+/** The workspace at /w/<slug> and the user's role in it (null when they aren't a member). */
 export async function membership(env: Env, userId: string, slug: string): Promise<{ workspace: WorkspaceRow; role: Role | null } | null> {
   const row = await env.DB.prepare(
     "SELECT w.*, m.role FROM workspaces w LEFT JOIN members m ON m.workspace_id = w.id AND m.user_id = ? WHERE w.slug = ?",
@@ -141,6 +141,82 @@ async function requireMember(env: Env, user: User, slug: string, role?: "owner")
   if (!m?.role) throw new HttpError(404, "Workspace not found.");
   if (role === "owner" && m.role !== "owner") throw new HttpError(403, "Only the workspace's owners can do that.");
   return { workspace: m.workspace, role: m.role };
+}
+
+// ---------- workspace files ----------
+
+export interface Access {
+  userId: string;
+  workspace: { id: string; slug: string; name: string; status: string; trialEndsAt: number | null };
+  role: Role;
+  /** Whether the file asked about is in this workspace (trashed ones count). */
+  hasFile: boolean;
+}
+
+/**
+ * The gate for everything under /w/<slug>: the signed-in member, their workspace
+ * and, given a file id, whether that file is in it. One query when it passes.
+ * Throws 401 when signed out and 404 when not a member, like a workspace that doesn't exist.
+ */
+export async function workspaceAccess(request: Request, env: Env, slug: string, fileId = ""): Promise<Access> {
+  const token = cookie(request, SESSION_COOKIE);
+  const row =
+    token && /^[a-z0-9]{32}$/.test(token)
+      ? await env.DB.prepare(
+          `SELECT s.user_id, w.id, w.slug, w.name, w.status, w.trial_ends_at, m.role, f.id AS file_id
+           FROM sessions s
+           JOIN workspaces w ON w.slug = ?
+           JOIN members m ON m.workspace_id = w.id AND m.user_id = s.user_id
+           LEFT JOIN files f ON f.workspace_id = w.id AND f.id = ?
+           WHERE s.token_hash = ? AND s.expires_at > ?`,
+        )
+          .bind(slug, fileId, await sha256(token), Date.now())
+          .first<WorkspaceRow & { user_id: string; file_id: string | null }>()
+      : null;
+  if (!row) {
+    if (!(await currentUser(request, env))) throw new HttpError(401, "Sign in first.");
+    throw new HttpError(404, "Workspace not found.");
+  }
+  const { joinDomain: _, ...workspace } = toWorkspace(row);
+  return { userId: row.user_id, workspace, role: row.role!, hasFile: !!row.file_id };
+}
+
+/** Same-origin check for writes: the session cookie is SameSite=Lax, and cross-site writes are refused outright too. */
+export function crossSite(request: Request, url: URL) {
+  const origin = request.headers.get("Origin");
+  return request.method !== "GET" && !!origin && origin !== url.origin;
+}
+
+/** The workspace's files, newest activity first, plus the trash (30 days, like the files themselves). */
+export async function listFiles(env: Env, access: Access) {
+  const { results } = await env.DB.prepare(
+    `SELECT f.id, f.name, f.updated_at AS updatedAt, f.deleted_at AS deletedAt, u.name AS byName, u.email AS byEmail
+     FROM files f LEFT JOIN users u ON u.id = f.created_by
+     WHERE f.workspace_id = ? AND (f.deleted_at IS NULL OR f.deleted_at > ?)
+     ORDER BY f.updated_at DESC LIMIT 500`,
+  )
+    .bind(access.workspace.id, Date.now() - 30 * DAY)
+    .all<{ id: string; name: string; updatedAt: number; deletedAt: number | null; byName: string | null; byEmail: string | null }>();
+  return results.map(({ byName, byEmail, ...f }) => ({ ...f, by: byName || byEmail || "" }));
+}
+
+export async function addFile(env: Env, access: Access, id: string, name: string) {
+  const now = Date.now();
+  await env.DB.prepare("INSERT INTO files (id, workspace_id, name, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(id, access.workspace.id, name, access.userId, now, now)
+    .run();
+}
+
+/** Keeps the file list current after a change made through the workspace: a rename, the trash, or any other edit. */
+export async function fileChanged(env: Env, access: Access, id: string, change: { name?: string; deleted?: boolean } = {}) {
+  const now = Date.now();
+  const sets = ["updated_at = ?"];
+  const args: unknown[] = [now];
+  if (change.name !== undefined) sets.push("name = ?"), args.push(change.name);
+  if (change.deleted !== undefined) sets.push("deleted_at = ?"), args.push(change.deleted ? now : null);
+  await env.DB.prepare(`UPDATE files SET ${sets.join(", ")} WHERE id = ? AND workspace_id = ?`)
+    .bind(...args, id, access.workspace.id)
+    .run();
 }
 
 // ---------- sign-in ----------
@@ -351,9 +427,7 @@ export async function handleAccounts(request: Request, env: Env, ctx: ExecutionC
   if (!/^\/api\/(auth\/|me$|workspaces(\/|$)|join\/)/.test(path)) return null;
   const method = request.method;
   try {
-    // the session cookie is SameSite=Lax; refuse cross-site writes outright too
-    const origin = request.headers.get("Origin");
-    if (method !== "GET" && origin && origin !== url.origin) throw new HttpError(403, "Cross-site request refused.");
+    if (crossSite(request, url)) throw new HttpError(403, "Cross-site request refused.");
     const body: any = method === "GET" || method === "DELETE" ? {} : await request.json().catch(() => ({}));
 
     if (path === "/api/auth/start" && method === "POST") return await startSignIn(request, env, url, body);
