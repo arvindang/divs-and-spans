@@ -8,7 +8,20 @@ interface Workspace {
   joinDomain: string | null;
   status: string;
   trialEndsAt: number | null;
+  /** On /w/<slug>/api/files: the trial or subscription has ended. */
+  readOnly?: boolean;
+  billing?: Billing;
   role?: "owner" | "member";
+}
+interface Billing {
+  state: "trial" | "active" | "past_due" | "canceling" | "ended";
+  readOnly: boolean;
+  subscribed: boolean;
+  hasCustomer: boolean;
+  trialEndsAt: number | null;
+  periodEnd: number | null;
+  cancelAt: number | null;
+  price: string;
 }
 interface Me {
   user: { id: string; email: string; name: string };
@@ -84,10 +97,42 @@ const guard =
 const slugify = (s: string) =>
   s.normalize("NFKD").toLowerCase().replace(/[^a-z0-9\s-]/g, "").trim().replace(/[\s-]+/g, "-").replace(/^-|-$/g, "").slice(0, 32);
 
+const daysLeft = (t: number) => {
+  const days = Math.max(0, Math.ceil((t - Date.now()) / 86_400_000));
+  return `${days} day${days === 1 ? "" : "s"}`;
+};
+const longDay = (t: number) => new Date(t).toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" });
+
 function trialLine(w: Workspace) {
+  if (w.readOnly) return "";
   if (w.status !== "trialing" || !w.trialEndsAt) return "";
-  const days = Math.max(0, Math.ceil((w.trialEndsAt - Date.now()) / 86_400_000));
-  return `<p class="acct-note">Free trial: ${days} day${days === 1 ? "" : "s"} left. Then $99/month for the whole team.</p>`;
+  return `<p class="acct-note">Free trial: ${daysLeft(w.trialEndsAt)} left. Then $99/month for the whole team.</p>`;
+}
+
+/** The read-only notice on the files page. */
+function readOnlyLine(w: Workspace, role: "owner" | "member") {
+  if (!w.readOnly) return "";
+  const fix = role === "owner" ? `<a href="/w/${h(w.slug)}/settings#billing">Subscribe</a> to make changes again.` : "Ask an owner to subscribe to make changes again.";
+  return `<p class="acct-banner"><strong>Read-only.</strong> The trial or subscription has ended, so files can be opened and exported but not changed, by people or agents. ${fix}</p>`;
+}
+
+/** Settings' Billing section: where the workspace stands, and the owner's button. */
+function billingSection(b: Billing, owner: boolean) {
+  const lines: Record<Billing["state"], string> = {
+    trial: b.subscribed
+      ? `Subscribed. The first ${b.price} charge is on ${longDay(b.trialEndsAt ?? b.periodEnd ?? Date.now())}, when the trial ends.`
+      : `Free trial: ${daysLeft(b.trialEndsAt ?? Date.now())} left. Then ${b.price} for the whole team, or the workspace turns read-only.`,
+    active: `Subscribed: ${b.price} for the whole team.${b.periodEnd ? ` Renews ${longDay(b.periodEnd)}.` : ""}`,
+    canceling: `Cancelled. Everything works until ${longDay(b.cancelAt ?? b.periodEnd ?? Date.now())}, then the workspace turns read-only.`,
+    past_due: "The last payment failed. Stripe will retry it; update the card so the workspace doesn't turn read-only.",
+    ended: "Read-only: the trial or subscription has ended. Files can still be opened and exported, but not changed.",
+  };
+  const subscribe = !b.subscribed && `<button class="btn primary" id="subscribe">Subscribe · ${h(b.price)}</button>`;
+  const manage = b.hasCustomer && `<button class="btn" id="manageBilling">${b.state === "ended" ? "Invoices" : "Manage billing"}</button>`;
+  const buttons = owner ? [subscribe, manage].filter(Boolean).join(" ") : "";
+  return `<h3 id="billing">Billing</h3>
+    <p class="${b.readOnly || b.state === "past_due" ? "acct-banner" : "acct-text"}">${lines[b.state]}</p>
+    ${buttons ? `<div class="acct-buttons">${buttons}</div>` : owner ? "" : `<p class="acct-note">Owners manage billing.</p>`}`;
 }
 
 // ---------- /signin ----------
@@ -148,7 +193,7 @@ async function account() {
     <h3>Workspaces</h3>
     <ul class="recent">${
       me.workspaces
-        .map((w) => `<li><a href="/w/${w.slug}"><span>${h(w.name)}</span><time>${w.role === "owner" ? "Owner" : "Member"}</time></a></li>`)
+        .map((w) => `<li><a href="/w/${w.slug}"><span>${h(w.name)}</span><time>${w.billing?.readOnly ? "Read-only · " : ""}${w.role === "owner" ? "Owner" : "Member"}</time></a></li>`)
         .join("") || `<li class="muted acct-empty">None yet.</li>`
     }</ul>
     ${
@@ -234,11 +279,15 @@ async function files(slug: string) {
     <p class="acct-crumb"><a href="/account">Your workspaces</a> · <a href="/w/${h(slug)}/settings">Settings</a></p>
     <h2 class="acct-title">${h(w.name)}</h2>
     <p class="muted">Private to the workspace's members.</p>
-    ${trialLine(w)}
-    <form id="newFile">
+    ${trialLine(w)}${readOnlyLine(w, d.role)}
+    ${
+      w.readOnly
+        ? ""
+        : `<form id="newFile">
       <input name="name" placeholder="New file name" aria-label="File name" maxlength="120" autocomplete="off">
       <button class="btn primary" type="submit">New file</button>
-    </form>
+    </form>`
+    }
     <h3>Connect your agent</h3>
     <div class="field"><input id="mcpUrl" readonly value="${h(`${location.origin}/w/${slug}/mcp`)}" aria-label="Workspace MCP address"><button class="btn" id="copyMcp">Copy</button></div>
     <p class="acct-note">Add it as a remote MCP server (Claude, Cursor, Codex). It asks you to sign in once, then works on this workspace's files as you.</p>
@@ -247,7 +296,7 @@ async function files(slug: string) {
     ${trashed.length ? `<h3>Deleted</h3><ul class="recent">${trashed.map((f) => row(f, `Deleted ${day(f.deletedAt!)}`)).join("")}</ul><p class="acct-note">Open one to restore it. They're erased 30 days after deletion.</p>` : ""}`);
 
   $("#copyMcp").addEventListener("click", () => copy(`${location.origin}/w/${slug}/mcp`, "MCP address copied"));
-  $("#newFile").addEventListener(
+  $("#newFile")?.addEventListener(
     "submit",
     guard(async (e: SubmitEvent) => {
       e.preventDefault();
@@ -270,6 +319,12 @@ async function settings(slug: string) {
     throw e;
   }
   showSettings(slug, d);
+  if (new URLSearchParams(location.search).get("billing") === "done") {
+    history.replaceState(null, "", location.pathname);
+    // Stripe's webhook usually lands within seconds; look again once it has
+    if (!d.workspace.billing?.subscribed) setTimeout(() => settings(slug), 3000);
+    toast("Thanks! The subscription is set up.", 4000);
+  }
 }
 
 function showSettings(slug: string, d: Detail) {
@@ -285,7 +340,7 @@ function showSettings(slug: string, d: Detail) {
         : `<h2 class="acct-title">${h(w.name)}</h2>`
     }
     <p class="muted">${h(location.host)}/w/${h(w.slug)}</p>
-    ${trialLine(w)}
+    ${w.billing ? billingSection(w.billing, owner) : ""}
     <h3>Invite link</h3>
     ${
       inviteLink
@@ -315,6 +370,14 @@ function showSettings(slug: string, d: Detail) {
     <p class="acct-note">Every person and agent is included.</p>`);
 
   const reload = (next: Detail) => showSettings(slug, next);
+  // both go to Stripe and come back here
+  const toStripe = (kind: "checkout" | "portal") =>
+    guard(async () => {
+      const { url } = await api<{ url: string }>(`/api/workspaces/${slug}/billing/${kind}`, "POST", {});
+      location.href = url;
+    });
+  $("#subscribe")?.addEventListener("click", toStripe("checkout"));
+  $("#manageBilling")?.addEventListener("click", toStripe("portal"));
   $("#renameForm")?.addEventListener(
     "submit",
     guard(async (e: SubmitEvent) => {

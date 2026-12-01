@@ -6,6 +6,7 @@ import { buildExport } from "./export";
 import { countryOf, track } from "./analytics";
 import { addFile, crossSite, fileChanged, handleAccounts, HttpError, listFiles, workspaceAccess } from "./accounts";
 import { agentAccess, handleOAuth, unauthorized } from "./oauth";
+import { READ_ONLY_MESSAGE, stripeWebhook } from "./billing";
 
 export { DesignFile };
 
@@ -19,6 +20,10 @@ export interface Env {
   EMAIL_FROM?: string;
   /** Set only by `npm run dev`: sign-in links come back in the response instead of by email. */
   DEV?: string;
+  /** Stripe (secrets): the API key, the $99/month price and the webhook's signing secret. Billing answers 503 without them. */
+  STRIPE_SECRET_KEY?: string;
+  STRIPE_PRICE_ID?: string;
+  STRIPE_WEBHOOK_SECRET?: string;
 }
 
 const json = (data: unknown, status = 200) =>
@@ -68,6 +73,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     if (!access) return unauthorized(url.origin, wm[1], !!request.headers.get("Authorization"));
     return handleMcp(request, env, ctx, access);
   }
+  if (path === "/api/stripe/webhook" && request.method === "POST") return stripeWebhook(request, env, ctx);
   const oauth = await handleOAuth(request, env, ctx, url);
   if (oauth) return oauth;
 
@@ -154,6 +160,8 @@ async function workspaceRoutes(request: Request, env: Env, ctx: ExecutionContext
     const scope: Scope = { base: `/w/${slug}`, name: (id) => `w/${access.workspace.id}/${id}` };
     // the canvas page says "not found" itself when the file isn't here
     if (page) return env.ASSETS.fetch(new Request(new URL("/canvas", url), request));
+    // after the trial or subscription ends, files can still be read and exported, not changed
+    if (access.workspace.readOnly && request.method !== "GET") throw new HttpError(402, READ_ONLY_MESSAGE);
 
     if (rest === "/api/files") {
       if (request.method === "GET") return json({ workspace: access.workspace, role: access.role, files: await listFiles(env, access) });

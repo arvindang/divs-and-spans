@@ -612,6 +612,10 @@ body.picking .toast { bottom: calc(var(--dock) + 72px); }
 .home-card form .acct-slug input { border: 0; background: transparent; padding-left: 0; min-width: 0; color: var(--text); }
 .acct form.acct-create .acct-note { flex: 1 1 100%; margin: 0; }
 .acct-check { display: flex; align-items: center; gap: 8px; margin: 0 0 24px; }
+.acct .acct-text { margin: 0 0 12px; }
+.acct .acct-banner { margin: 0 0 18px; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--danger); border-radius: 6px; font-size: 13px; }
+.acct .acct-banner a { color: var(--accent); }
+.acct-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 24px; }
 @media (max-width: 480px) {
   .home-card { padding: 24px 20px; }
   .acct-row { align-items: flex-start; }

@@ -7,6 +7,7 @@ import { lintFrame, resolveElement } from "./html";
 import type { CommentAuthor, Thread } from "./design-file";
 import { clientFromUserAgent, countryOf, track } from "./analytics";
 import { type Access, addFile, fileChanged, hasWorkspaceFile } from "./accounts";
+import { READ_ONLY_MESSAGE } from "./billing";
 
 /**
  * The whole contract is structural. It says nothing about aesthetics,
@@ -49,6 +50,7 @@ const errorKind = (message: string) =>
   : /couldn't read|file link|pass a frame link|another workspace|private to the/i.test(message) ? "bad_link"
   : /not found/i.test(message) ? "not_found"
   : /was deleted/i.test(message) ? "deleted"
+  : /read-only/i.test(message) ? "read_only"
   : "error";
 
 
@@ -91,7 +93,7 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext, access?:
     { name: "divs-and-spans", version: "0.1.0" },
     {
       instructions: access
-        ? `${CONTRACT}\n\nThis connection is to the ${access.workspace.name} workspace. Files you create here are private to its members, and their links look like ${origin}${base}/f/<file>. Public links (${origin}/f/…) belong to ${origin}/mcp instead.`
+        ? `${CONTRACT}\n\nThis connection is to the ${access.workspace.name} workspace. Files you create here are private to its members, and their links look like ${origin}${base}/f/<file>. Public links (${origin}/f/…) belong to ${origin}/mcp instead.${access.workspace.readOnly ? ` ${READ_ONLY_MESSAGE} You can read its files, not change them.` : ""}`
         : CONTRACT,
     },
   );
@@ -157,6 +159,7 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext, access?:
       const report = (detail: string) =>
         ctx.waitUntil(track(env, { event: "tool", name: tool, actor: client, country, ms: Date.now() - started, ...ev, detail }));
       try {
+        if (access?.workspace.readOnly && !READS.has(tool)) throw new Error(READ_ONLY_MESSAGE);
         const result = await fn(args, ev);
         if (access && ev.fileId && !READS.has(tool)) ctx.waitUntil(fileChanged(env, access, ev.fileId));
         report(ev.detail ?? "ok");

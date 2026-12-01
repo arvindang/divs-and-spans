@@ -2,6 +2,7 @@ import type { Env } from "./index";
 import { newSecret } from "./ids";
 import { type Access, crossSite, currentUser, HttpError, sha256 } from "./accounts";
 import { countryOf, track } from "./analytics";
+import { isReadOnly } from "./billing";
 
 /**
  * OAuth 2.1 for a workspace's MCP endpoint, the way MCP clients expect it: /w/<slug>/mcp
@@ -43,18 +44,18 @@ export async function agentAccess(request: Request, env: Env, slug: string): Pro
   const token = request.headers.get("Authorization")?.match(/^Bearer\s+([a-z0-9]{32})$/i)?.[1];
   if (!token) throw new HttpError(401, "No token.");
   const row = await env.DB.prepare(
-    `SELECT t.user_id, w.id, w.slug, w.name, w.status, w.trial_ends_at, m.role
+    `SELECT t.user_id, w.id, w.slug, w.name, w.status, w.trial_ends_at, w.stripe_subscription_id, m.role
      FROM oauth_tokens t
      JOIN workspaces w ON w.id = t.workspace_id
      JOIN members m ON m.workspace_id = w.id AND m.user_id = t.user_id
      WHERE t.token_hash = ? AND t.kind = 'access' AND t.expires_at > ? AND w.slug = ?`,
   )
     .bind(await sha256(token), Date.now(), slug)
-    .first<{ user_id: string; id: string; slug: string; name: string; status: string; trial_ends_at: number | null; role: Access["role"] }>();
+    .first<{ user_id: string; id: string; slug: string; name: string; status: string; trial_ends_at: number | null; stripe_subscription_id: string | null; role: Access["role"] }>();
   if (!row) throw new HttpError(401, "Invalid token.");
   return {
     userId: row.user_id,
-    workspace: { id: row.id, slug: row.slug, name: row.name, status: row.status, trialEndsAt: row.trial_ends_at },
+    workspace: { id: row.id, slug: row.slug, name: row.name, status: row.status, trialEndsAt: row.trial_ends_at, readOnly: isReadOnly(row) },
     role: row.role,
     hasFile: false,
   };

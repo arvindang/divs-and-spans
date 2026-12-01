@@ -4,7 +4,8 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { strFromU8, unzipSync } from "fflate";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
 
 const base = process.argv[2] || "http://localhost:8787";
 const client = new Client({ name: "smoke", version: "0" });
@@ -398,6 +399,44 @@ ok(zip["README.md"].includes("| 03-02-episode.html | Replay"), "export README li
     ok((await wcall("get_file", { link: file_link }, true)).includes("not found"), "the workspace server won't open a public file");
     ok((await wcall("get_file", { link: privateLink.replace(`/w/${slug}/`, "/w/someone-else/") }, true)).includes("another workspace"), "or another workspace's link");
     ok((await wcall("get_file", { link: fileIdOf(privateLink) })).file.name === "Private plan", "a bare file id works inside the workspace");
+
+    // billing: Stripe's webhook decides, and a lapsed workspace reads but doesn't write
+    let whsec = process.env.STRIPE_WEBHOOK_SECRET;
+    try {
+      whsec ??= readFileSync(new URL("../.dev.vars", import.meta.url), "utf8").match(/^STRIPE_WEBHOOK_SECRET=(.+)$/m)?.[1].trim();
+    } catch {}
+    if (!whsec) console.log("- skipped the billing checks: no STRIPE_WEBHOOK_SECRET in the environment or .dev.vars");
+    else {
+      const detail = async () => (await (await fetch(`${base}/api/workspaces/${slug}`, { headers: { Cookie: cookie } })).json()).workspace;
+      const ws = await detail();
+      ok(ws.billing.state === "trial" && !ws.billing.readOnly && ws.billing.price === "$99/month", "a new workspace is on its free trial");
+      const now = Math.floor(Date.now() / 1000);
+      const hook = (event, secret = whsec) => {
+        const payload = JSON.stringify(event);
+        const t = Math.floor(Date.now() / 1000);
+        const sig = createHmac("sha256", secret).update(`${t}.${payload}`).digest("hex");
+        return fetch(`${base}/api/stripe/webhook`, { method: "POST", headers: { "Content-Type": "application/json", "Stripe-Signature": `t=${t},v1=${sig}` }, body: payload });
+      };
+      const sub = (status, created, extra = {}) => ({
+        type: "customer.subscription.updated", created,
+        data: { object: { id: `sub_smoke${rand}`, customer: `cus_smoke${rand}`, status, metadata: { workspace_id: ws.id }, items: { data: [{ current_period_end: now + 30 * 86400 }] }, ...extra } },
+      });
+      ok((await hook(sub("canceled", now), "whsec_wrong")).status === 400, "the webhook refuses an event it can't verify");
+      ok((await hook(sub("canceled", now))).ok, "a signed event is accepted");
+      const lapsed = await detail();
+      ok(lapsed.billing.state === "ended" && lapsed.billing.readOnly, "a cancelled subscription turns the workspace read-only");
+      ok((await wcall("write_frame", { link: privateLink, name: "02 Late", html: "<main>late</main>" }, true)).includes("read-only"), "agents can't write to it");
+      ok((await wcall("get_file", { link: privateLink })).frames.length === 1, "but can still read it");
+      const api = (path, method = "GET", body) => fetch(`${base}/w/${slug}/api/files${path}`, { method, headers: { Cookie: cookie, "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
+      ok((await api(`/${fileIdOf(privateLink)}`, "PATCH", { name: "Renamed" })).status === 402 && (await api("", "POST", { name: "New" })).status === 402, "people can't change or create files");
+      ok((await api(`/${fileIdOf(privateLink)}/export.zip`)).ok, "and can still export them");
+      ok((await hook(sub("active", now - 60))).ok && (await detail()).billing.readOnly, "an older event arriving late changes nothing");
+      ok((await hook(sub("active", now + 1))).ok, "a renewed subscription arrives");
+      const back = await detail();
+      ok(back.billing.state === "active" && !back.billing.readOnly && back.billing.periodEnd > Date.now(), "the workspace is active again, paid through next month");
+      ok((await wcall("write_frame", { link: privateLink, name: "02 Back", html: "<main>back</main>" })).saved, "and agents write again");
+      ok((await post(`/api/workspaces/${slug}/billing/checkout`, {}, { Cookie: cookie })).status === 409, "checkout won't start a second subscription");
+    }
     await agent.close();
 
     const ref = await (await form({ grant_type: "refresh_token", refresh_token: tok.refresh_token, client_id: reg.client_id })).json();

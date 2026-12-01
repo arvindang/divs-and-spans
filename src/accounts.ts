@@ -1,6 +1,7 @@
 import type { Env } from "./index";
 import { newSecret, newUserId, newWorkspaceId } from "./ids";
 import { countryOf, track } from "./analytics";
+import { billingInfo, isReadOnly, openPortal, startCheckout } from "./billing";
 
 /**
  * Team workspaces: people sign in with an emailed link, belong to workspaces,
@@ -34,6 +35,7 @@ export interface Workspace {
   joinDomain: string | null;
   status: string;
   trialEndsAt: number | null;
+  billing: ReturnType<typeof billingInfo>;
 }
 
 export type Role = "owner" | "member";
@@ -113,6 +115,10 @@ interface WorkspaceRow {
   invite_token: string | null;
   status: string;
   trial_ends_at: number | null;
+  stripe_customer_id?: string | null;
+  stripe_subscription_id?: string | null;
+  period_end?: number | null;
+  cancel_at?: number | null;
   role?: Role | null;
 }
 
@@ -123,6 +129,7 @@ const toWorkspace = (r: WorkspaceRow): Workspace => ({
   joinDomain: r.join_domain,
   status: r.status,
   trialEndsAt: r.trial_ends_at,
+  billing: billingInfo(r),
 });
 
 /** The workspace at /w/<slug> and the user's role in it (null when they aren't a member). */
@@ -147,7 +154,8 @@ async function requireMember(env: Env, user: User, slug: string, role?: "owner")
 
 export interface Access {
   userId: string;
-  workspace: { id: string; slug: string; name: string; status: string; trialEndsAt: number | null };
+  /** readOnly: the trial or subscription has ended, so nothing in the workspace can change (src/billing.ts). */
+  workspace: { id: string; slug: string; name: string; status: string; trialEndsAt: number | null; readOnly: boolean };
   role: Role;
   /** Whether the file asked about is in this workspace (trashed ones count). */
   hasFile: boolean;
@@ -163,7 +171,7 @@ export async function workspaceAccess(request: Request, env: Env, slug: string, 
   const row =
     token && /^[a-z0-9]{32}$/.test(token)
       ? await env.DB.prepare(
-          `SELECT s.user_id, w.id, w.slug, w.name, w.status, w.trial_ends_at, m.role, f.id AS file_id
+          `SELECT s.user_id, w.id, w.slug, w.name, w.status, w.trial_ends_at, w.stripe_subscription_id, m.role, f.id AS file_id
            FROM sessions s
            JOIN workspaces w ON w.slug = ?
            JOIN members m ON m.workspace_id = w.id AND m.user_id = s.user_id
@@ -177,7 +185,7 @@ export async function workspaceAccess(request: Request, env: Env, slug: string, 
     if (!(await currentUser(request, env))) throw new HttpError(401, "Sign in first.");
     throw new HttpError(404, "Workspace not found.");
   }
-  const { joinDomain: _, ...workspace } = toWorkspace(row);
+  const workspace = { id: row.id, slug: row.slug, name: row.name, status: row.status, trialEndsAt: row.trial_ends_at, readOnly: isReadOnly(row) };
   return { userId: row.user_id, workspace, role: row.role!, hasFile: !!row.file_id };
 }
 
@@ -465,6 +473,13 @@ export async function handleAccounts(request: Request, env: Env, ctx: ExecutionC
     }
 
     if (path === "/api/workspaces" && method === "POST") return await createWorkspace(request, env, ctx, user, body);
+
+    m = path.match(/^\/api\/workspaces\/([a-z0-9-]+)\/billing\/(checkout|portal)$/);
+    if (m && method === "POST") {
+      const { workspace } = await requireMember(env, user, m[1], "owner");
+      if (m[2] === "checkout") return json(await startCheckout(request, env, ctx, url, user.email, workspace));
+      return json(await openPortal(env, url, workspace));
+    }
 
     m = path.match(/^\/api\/workspaces\/([a-z0-9-]+)(?:\/(invite|join|members\/([a-z0-9]+)))?$/);
     if (m) {

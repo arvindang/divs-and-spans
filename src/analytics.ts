@@ -10,7 +10,7 @@ import type { Env } from "./index";
  *                  · trash "file-delete" | "file-restore" | "frame-delete" | "frame-restore" (people on the canvas)
  *                  · embed "create" | "revoke" | "view" (a player page load)
  *                  · notes "edit" (people on the canvas; the agent's are tool events)
- *                  · account "signup" | "signin" | "workspace-create" | "join" | "leave" | "remove" | "oauth-register" | "oauth-approve" (no ids or emails)
+ *                  · account "signup" | "signin" | "workspace-create" | "join" | "leave" | "remove" | "oauth-register" | "oauth-approve" | "checkout-start" | "checkout-done" | "subscription" (detail: Stripe status) (no ids or emails)
  *   blob3 file     hashed file id ("" when there is none)
  *   blob4 actor    MCP client (User-Agent product) · anonymous viewer id (sessions, comment)
  *   blob5 detail   tool outcome/variant · device class · exported frame count · how someone joined ("invite" | "domain")
