@@ -69,11 +69,15 @@ export async function stampElementIds(html: string): Promise<{ html: string; cou
  */
 export async function renderForCanvas(
   html: string,
-  opts: { tokensHref: string; theme?: "light" | "dark" },
+  opts: { tokensHref: string; theme?: "light" | "dark" } | { tokensCss: string; theme?: "light" | "dark"; csp: string },
 ): Promise<string> {
   // safe areas default to 0; the canvas overrides them for the device it's showing
   const safe = `<style data-ds-safe>:root{--ds-safe-top:0px;--ds-safe-bottom:0px}</style>`;
-  const link = safe + `<link rel="stylesheet" href="${opts.tokensHref}" data-ds-tokens>`;
+  // srcdoc renders (the in-chat preview) have no URL to load tokens from or send a CSP header with
+  const link =
+    "tokensHref" in opts
+      ? safe + `<link rel="stylesheet" href="${opts.tokensHref}" data-ds-tokens>`
+      : `<meta http-equiv="Content-Security-Policy" content="${opts.csp}">` + safe + `<style data-ds-tokens>${opts.tokensCss.replace(/<\/style/gi, "<\\/style")}</style>`;
   let injected = false;
   const rewriter = new HTMLRewriter()
     .on("head", {
