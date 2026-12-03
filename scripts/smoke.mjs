@@ -31,7 +31,7 @@ const ok = (cond, msg) => {
 };
 
 const { tools } = await client.listTools();
-ok(tools.length === 11, `lists ${tools.length} tools: ${tools.map((t) => t.name).join(", ")}`);
+ok(tools.length === 13, `lists ${tools.length} tools: ${tools.map((t) => t.name).join(", ")}`);
 ok((client.getInstructions() || "").includes("tokens.css"), "server instructions carry the contract");
 
 const { file_link } = await call("create_file", { name: "Tidal Nocturne" });
@@ -315,6 +315,26 @@ ok(zip["README.md"].includes("| 03-02-episode.html | Replay"), "export README li
   ok((await fapi("DELETE")).ok && (await fetch(`${base}${filePath}/state`)).status === 404, "turning the file embed off stops its link");
 }
 
+// the in-chat preview (MCP Apps): show_design opens a view the host renders; the view reads through the app-only preview tool
+{
+  const show = tools.find((t) => t.name === "show_design");
+  const uri = show?._meta?.ui?.resourceUri;
+  ok(uri?.startsWith("ui://") && show._meta["ui/resourceUri"] === uri, "show_design points hosts at its ui:// view");
+  ok(tools.find((t) => t.name === "preview")?._meta?.ui?.visibility?.join() === "app", "the preview tool is for the view only");
+  const { contents: [view] } = await client.readResource({ uri });
+  ok(view.mimeType === "text/html;profile=mcp-app" && view.text.includes("ui/initialize") && !/src="\/js\/|href="\/preview\.css"/.test(view.text),
+    "the view is one self-contained MCP App page");
+  ok(view._meta?.ui?.csp?.connectDomains?.includes(new URL(file_link).origin), "the view asks to reach our origin for live updates");
+  const shown = await client.callTool({ name: "show_design", arguments: { link: `${claim.frame_link}#${btnId}` } });
+  const sc = shown.structuredContent;
+  ok(!shown.isError && sc.socket?.endsWith(`/api/files/${fileIdOf(file_link)}/ws`) && sc.start === claim.frame_id && sc.focus[0] === btnId && sc.frames.length === 3 && sc.flows.length >= 2,
+    "show_design opens on the linked frame with its element in focus, the file's frames and flows");
+  ok(JSON.parse(shown.content[0].text).showing.link === claim.frame_link, "and tells clients without apps where to look");
+  const pv = (await client.callTool({ name: "preview", arguments: { link: file_link, frame: claim.frame_id, theme: "dark" } })).structuredContent;
+  ok(pv.frame.html.includes("script-src 'none'") && pv.frame.html.includes("<style data-ds-tokens>") && pv.frame.html.includes('data-theme="dark"') && pv.frame.html.includes(`data-ds="${btnId}"`),
+    "preview renders a frame for srcdoc: tokens inlined, scripts off, theme forced");
+}
+
 // the file's trash: deleted files read as deleted everywhere until someone with the link restores them
 {
   const rest = (path, method = "GET") => fetch(`${base}/api/files/${fileIdOf(file_link)}${path}`, { method, headers: { "User-Agent": "ds-test/smoke" } });
@@ -389,6 +409,9 @@ ok(zip["README.md"].includes("| 03-02-episode.html | Replay"), "export README li
     ok(privateLink === `${base}/w/${slug}/f/${fileIdOf(privateLink)}`, `the agent makes a private file: ${privateLink}`);
     const pf = await wcall("write_frame", { link: privateLink, name: "01 Roadmap", html: "<main><h1>Q3 roadmap</h1></main>" });
     ok(pf.saved.frame_link.startsWith(`${privateLink}/`), "its frame links stay in the workspace");
+    const ws = (await agent.callTool({ name: "show_design", arguments: { link: pf.saved.frame_link } })).structuredContent;
+    ok(ws.file.link === privateLink && ws.frames[0].link === pf.saved.frame_link && ws.socket === null,
+      "show_design keeps workspace links and polls instead of the cookie-gated socket");
     const list = await (await fetch(`${base}/w/${slug}/api/files`, { headers: { Cookie: cookie } })).json();
     ok(list.files.some((f) => f.id === fileIdOf(privateLink) && f.name === "Private plan"), "the file is in the workspace's list for its members");
     const render = await fetch(`${base}/w/${slug}/api/files/${fileIdOf(privateLink)}/frames/${fileIdOf(pf.saved.frame_link)}/render`, { headers: { Cookie: cookie } });

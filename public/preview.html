@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Divs &amp; Spans preview</title>
+<!-- served as an MCP App resource (src/app.ts inlines the stylesheet and script) -->
+<link rel="stylesheet" href="/preview.css">
+</head>
+<body>
+<header class="bar" id="bar">
+  <button class="btn nav" id="backBtn" disabled title="Previous screen (←)" aria-label="Previous screen"><kbd>←</kbd></button>
+  <button class="btn nav" id="fwdBtn" disabled title="Next screen (→)" aria-label="Next screen"><kbd>→</kbd></button>
+  <label class="where">
+    <span class="sr">Screen</span>
+    <select id="frameSel" aria-label="Screen"></select>
+    <span class="count" id="frameCount"></span>
+  </label>
+  <div class="tools">
+    <div class="sizes" id="sizes" role="radiogroup" aria-label="Screen size"></div>
+    <button class="btn icon" id="themeBtn" title="Switch light and dark (T)" aria-label="Switch light and dark"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg><kbd>T</kbd></button>
+    <button class="btn" id="pickBtn" aria-pressed="false" title="Point at elements to ask for a change (P)"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5l9.5 4-4 1.5-1.5 4z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="lbl">Pick</span> <kbd>P</kbd></button>
+    <button class="btn icon" id="expandBtn" hidden aria-pressed="false" title="Full screen (F)" aria-label="Full screen"><svg class="grow" width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><svg class="shrink" width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5V6H2.5M13.5 6H10V2.5M10 13.5V10h3.5M2.5 10H6v3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><kbd>F</kbd></button>
+    <button class="btn icon" id="openBtn" title="Open on the canvas (O)" aria-label="Open on the canvas"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><kbd>O</kbd></button>
+  </div>
+</header>
+<main class="stage" id="stage">
+  <div class="fit" id="fit">
+    <div class="screen" id="screen"></div>
+  </div>
+  <div class="message" id="message"><b>Loading the design…</b></div>
+  <div class="live" id="live" hidden title="Updates as the agent writes"><i></i>Live</div>
+</main>
+<!-- not a <form>: hosts sandbox the view without allow-forms, so submit never fires -->
+<div class="ask" id="ask" hidden>
+  <div class="picks" id="picks"></div>
+  <div class="row">
+    <textarea id="askText" rows="1" placeholder="What should change? Leave empty to just point at it." aria-label="What should change"></textarea>
+    <button class="btn primary" id="sendBtn" type="button" title="Send to the chat (Enter)">Send <kbd>⏎</kbd></button>
+    <button class="btn" id="clearBtn" type="button" title="Clear the picks (Esc)">Clear <kbd>Esc</kbd></button>
+  </div>
+  <p class="fallback" id="fallback" hidden>This chat can't take messages from the preview. Copy the link and paste it in the chat: <input id="fallbackLink" readonly aria-label="Element link"></p>
+</div>
+<script type="module" src="/js/preview.js"></script>
+</body>
+</html>
