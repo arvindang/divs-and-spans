@@ -6,6 +6,7 @@ import { links, newFileId, parseLink } from "./ids";
 import { lintFrame, resolveElement } from "./html";
 import type { CommentAuthor, Thread } from "./design-file";
 import { clientFromUserAgent, countryOf, track } from "./analytics";
+import { APP_MIME, PREVIEW_URI, previewCsp, previewFrame, previewHtml, previewState } from "./app";
 
 /**
  * The whole contract is structural. It says nothing about aesthetics,
@@ -26,6 +27,8 @@ Workflow: get_file first (it returns tokens.css and the styleguide). For each fr
 
 Comments: people leave comment threads on elements, on spots in a frame, or on the file. get_file and get_frame list the open ones, and a link with ?c=<id> points at one thread. Read them with get_comments (it returns the pinned element's current markup). When you've addressed one, say what you changed with comment and resolve it; if it needs the person's call, reply and leave it open.
 
+Review in chat: show_design opens the file as a live, clickable preview inside the conversation, in clients that show MCP Apps (Claude, ChatGPT, VS Code…). Call it when you finish a round of frames, or when the person wants to see them, with the frame to open on. The person can step through screens, switch device and theme, and pick elements; picks come back to you as a message with element links, which you handle like any other.
+
 Notes: every frame has a markdown notes doc beside it that people and agents both edit. It holds what the screen can't show: links to the issues it relates to, behavior and states that aren't drawn, data, decisions and open questions. Never a description of the layout; the HTML already says that. get_frame returns a frame's notes; write_notes replaces them. Draft notes when there's context worth keeping (an issue, a conversation, feedback), keep what people wrote, and read the notes before building from a design. Point at elements with [text](#<element_id>).`;
 
 const text = (value: unknown) => ({
@@ -39,6 +42,8 @@ interface ToolEvent {
   detail?: string;
   size?: number;
   warnings?: number;
+  /** Don't record it: the preview's polls would drown out everything else. */
+  quiet?: boolean;
 }
 
 /** Errors grouped by cause, so the weekly report can tell conflicts from bad links. */
@@ -127,13 +132,13 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
   });
 
   const wrap =
-    <A,>(tool: string, fn: (args: A, ev: ToolEvent) => Promise<ReturnType<typeof text>>) =>
+    <A,>(tool: string, fn: (args: A, ev: ToolEvent) => Promise<ReturnType<typeof text> & { structuredContent?: Record<string, unknown> }>) =>
     async (args: A) => {
       const started = Date.now();
       const link = (args as { link?: unknown }).link;
       const ev: ToolEvent = { fileId: typeof link === "string" ? parseLink(link)?.fileId : undefined };
       const report = (detail: string) =>
-        ctx.waitUntil(track(env, { event: "tool", name: tool, actor: client, country, ms: Date.now() - started, ...ev, detail }));
+        !ev.quiet && ctx.waitUntil(track(env, { event: "tool", name: tool, actor: client, country, ms: Date.now() - started, ...ev, detail }));
       try {
         const result = await fn(args, ev);
         report(ev.detail ?? "ok");
@@ -467,6 +472,82 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
       ev.detail = elementId ? "new_element" : frameId ? "new_frame" : "new_file";
       const thread = await stub.createThread({ frameId, elementId, body, author: agent });
       return text({ comment_link: L.comment(fileId, thread.frameId, thread.id), status: thread.status });
+    }),
+  );
+
+  // ---------- the in-chat preview (MCP Apps) ----------
+  const ui = { resourceUri: PREVIEW_URI };
+  server.registerResource(
+    "preview",
+    PREVIEW_URI,
+    { title: "Divs & Spans preview", description: "Live, clickable preview of a design file, for show_design", mimeType: APP_MIME },
+    async () => ({
+      contents: [
+        {
+          uri: PREVIEW_URI,
+          mimeType: APP_MIME,
+          text: await previewHtml(env, origin),
+          _meta: { ui: { csp: previewCsp(origin), prefersBorder: true } },
+        },
+      ],
+    }),
+  );
+
+  server.registerTool(
+    "show_design",
+    {
+      title: "Show design",
+      description:
+        "Show a design file in the conversation as a live, clickable preview the person can review without leaving the chat: they step through frames along its flows, switch device and theme, and pick elements to ask for changes, which arrive as a message with element links. Pass a frame link to open on that frame (an element link also highlights the elements). Clients that don't show MCP Apps get the links instead.",
+      inputSchema: { link: z.string().describe("File, frame or element link") },
+      annotations: { readOnlyHint: true },
+      _meta: { ui, "ui/resourceUri": PREVIEW_URI },
+    },
+    wrap("show_design", async ({ link }: { link: string }, ev) => {
+      const { fileId, frameId, elementIds = [] } = parse(link);
+      const state = await previewState(stubFor(fileId), fileId, origin);
+      const start = state.frames.find((f) => f.id === frameId) ?? state.frames[0];
+      ev.detail = frameId ? "frame" : "file";
+      ev.size = state.frames.length;
+      const summary = {
+        file: state.file,
+        showing: start ? { frame: start.name, link: start.link } : "This file has no frames with content yet.",
+        frames: state.frames.map((f) => ({ name: f.name, link: f.link })),
+        next: "The person reviews it in the chat. Picks arrive as messages with element links: handle them with get_frame, then start_frame and write_frame. The preview updates live as you write.",
+      };
+      return {
+        ...text(summary),
+        structuredContent: { ...state, start: start?.id ?? null, focus: start && start.id === frameId ? elementIds : [] } as unknown as Record<string, unknown>,
+      };
+    }),
+  );
+
+  server.registerTool(
+    "preview",
+    {
+      title: "Preview data",
+      description: "Used by the show_design view to read a file's frames and render one. Not for the agent: use get_file and get_frame.",
+      inputSchema: {
+        link: z.string().describe("File link"),
+        frame: z.string().optional().describe("Frame id to render"),
+        theme: z.enum(["light", "dark"]).optional(),
+      },
+      annotations: { readOnlyHint: true },
+      // no resourceUri: if a host ignores visibility and the agent calls this, there is no view to draw
+      _meta: { ui: { visibility: ["app"] } },
+    },
+    wrap("preview", async ({ link, frame, theme = "light" }: { link: string; frame?: string; theme?: "light" | "dark" }, ev) => {
+      const { fileId } = parse(link);
+      const stub = stubFor(fileId);
+      ev.detail = frame ? "frame" : "state";
+      ev.quiet = !frame;
+      const state = await previewState(stub, fileId, origin);
+      const rendered = frame ? await previewFrame(stub, frame, theme) : undefined;
+      if (rendered) ev.size = rendered.html.length;
+      return {
+        content: [{ type: "text" as const, text: rendered ? `Rendered frame ${frame} v${rendered.version}.` : `${state.frames.length} frames.` }],
+        structuredContent: { state, ...(rendered ? { frame: rendered } : {}) } as unknown as Record<string, unknown>,
+      };
     }),
   );
 
