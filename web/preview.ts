@@ -22,6 +22,7 @@ interface PreviewFlow {
 }
 interface PreviewState {
   file: { id: string; name: string; link: string };
+  socket: string | null;
   tokensVersion: number;
   frames: PreviewFrame[];
   flows: PreviewFlow[];
@@ -157,7 +158,7 @@ screen.innerHTML = CHROME_HTML;
 
 function start(s: ShowResult) {
   const first = !state;
-  state = { file: s.file, tokensVersion: s.tokensVersion, frames: s.frames, flows: s.flows };
+  state = { file: s.file, socket: s.socket, tokensVersion: s.tokensVersion, frames: s.frames, flows: s.flows };
   fileLink = s.file.link;
   if (!first) return void refreshed();
   const startFrame = (s.start && frameById(s.start)) || state.frames[0];
@@ -587,10 +588,10 @@ function refreshed() {
 /** The canvas's own socket says when anything changed. Hosts that don't allow it (connect-src) get polling. */
 function connect() {
   if (!state) return;
-  const origin = new URL(state.file.link).origin.replace(/^http/, "ws");
+  if (!state.socket) return poll();
   let ws: WebSocket;
   try {
-    ws = new WebSocket(`${origin}/api/files/${state.file.id}/ws`);
+    ws = new WebSocket(state.socket);
   } catch {
     return poll();
   }

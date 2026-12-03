@@ -6,6 +6,8 @@ import { links, newFileId, parseLink } from "./ids";
 import { lintFrame, resolveElement } from "./html";
 import type { CommentAuthor, Thread } from "./design-file";
 import { clientFromUserAgent, countryOf, track } from "./analytics";
+import { type Access, addFile, fileChanged, hasWorkspaceFile } from "./accounts";
+import { READ_ONLY_MESSAGE } from "./billing";
 import { APP_MIME, PREVIEW_URI, previewCsp, previewFrame, previewHtml, previewState } from "./app";
 
 /**
@@ -50,9 +52,10 @@ interface ToolEvent {
 const errorKind = (message: string) =>
   /didn't pass its lock/i.test(message) ? "no_lock"
   : /being worked on|version conflict|already has notes/i.test(message) ? "conflict"
-  : /couldn't read|file link|pass a frame link/i.test(message) ? "bad_link"
+  : /couldn't read|file link|pass a frame link|another workspace|private to the/i.test(message) ? "bad_link"
   : /not found/i.test(message) ? "not_found"
   : /was deleted/i.test(message) ? "deleted"
+  : /read-only/i.test(message) ? "read_only"
   : "error";
 
 
@@ -77,20 +80,41 @@ function describePin(t: Thread): string {
 }
 const excerpt = (text: string, n = 160) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
 
-function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
+/** Tools that change nothing, so they don't bump a workspace file's place in its list. */
+const READS = new Set(["get_file", "get_frame", "get_comments", "show_design", "preview"]);
+
+/**
+ * One server for /mcp (public files) and /w/<slug>/mcp (a workspace's, with `access`
+ * from its OAuth token). A workspace's files are named w/<workspace id>/<file id>, its
+ * links carry /w/<slug>, and every link must be to a file listed in that workspace.
+ */
+function buildServer(env: Env, request: Request, ctx: ExecutionContext, access?: Access) {
   const origin = new URL(request.url).origin;
   const client = clientFromUserAgent(request.headers.get("User-Agent"));
   const country = countryOf(request);
-  const L = links(origin);
+  const base = access ? `/w/${access.workspace.slug}` : "";
+  const L = links(origin + base);
   const server = new McpServer(
     { name: "divs-and-spans", version: "0.1.0" },
-    { instructions: CONTRACT },
+    {
+      instructions: access
+        ? `${CONTRACT}\n\nThis connection is to the ${access.workspace.name} workspace. Files you create here are private to its members, and their links look like ${origin}${base}/f/<file>. Public links (${origin}/f/…) belong to ${origin}/mcp instead.${access.workspace.readOnly ? ` ${READ_ONLY_MESSAGE} You can read its files, not change them.` : ""}`
+        : CONTRACT,
+    },
   );
 
-  const stubFor = (fileId: string) => env.DESIGN_FILES.get(env.DESIGN_FILES.idFromName(fileId));
-  const parse = (link: string) => {
+  const stubFor = (fileId: string) => env.DESIGN_FILES.get(env.DESIGN_FILES.idFromName(access ? `w/${access.workspace.id}/${fileId}` : fileId));
+  const parse = async (link: string) => {
     const p = parseLink(link);
-    if (!p) throw new Error(`Couldn't read "${link}" as a Divs & Spans link. Expected ${origin}/f/<file>[/<frame>][#<element>[,<element>…]].`);
+    if (!p) throw new Error(`Couldn't read "${link}" as a Divs & Spans link. Expected ${origin}${base}/f/<file>[/<frame>][#<element>[,<element>…]].`);
+    if (!access) {
+      if (p.workspace) throw new Error(`That file is private to the ${p.workspace} workspace. Connect its own MCP server, ${origin}/w/${p.workspace}/mcp, to work on it.`);
+      return p;
+    }
+    if (p.workspace && p.workspace !== access.workspace.slug)
+      throw new Error(`That file is in another workspace (${p.workspace}). This connection is for ${access.workspace.slug}; connect ${origin}/w/${p.workspace}/mcp for that one.`);
+    if (!(await hasWorkspaceFile(env, access.workspace.id, p.fileId)))
+      throw new Error(`File not found in the ${access.workspace.name} workspace. Public links (${origin}/f/…) work over ${origin}/mcp, not here.`);
     return p;
   };
   const agent: CommentAuthor = { id: `agent-${client.replace(/[^a-z0-9_-]/g, "").slice(0, 40) || "unknown"}`, name: agentName(client), kind: "agent" };
@@ -140,7 +164,9 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
       const report = (detail: string) =>
         !ev.quiet && ctx.waitUntil(track(env, { event: "tool", name: tool, actor: client, country, ms: Date.now() - started, ...ev, detail }));
       try {
+        if (access?.workspace.readOnly && !READS.has(tool)) throw new Error(READ_ONLY_MESSAGE);
         const result = await fn(args, ev);
+        if (access && ev.fileId && !READS.has(tool)) ctx.waitUntil(fileChanged(env, access, ev.fileId));
         report(ev.detail ?? "ok");
         return result;
       } catch (e) {
@@ -160,6 +186,7 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
     wrap("create_file", async ({ name }: { name: string }, ev) => {
       const id = newFileId();
       ev.fileId = id;
+      if (access) await addFile(env, access, id, name);
       await stubFor(id).init(id, name);
       return text({ file_link: L.file(id), name, next: "Design the first frame freely, then extract tokens.css and a foundations frame." });
     }),
@@ -175,7 +202,7 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
       annotations: { readOnlyHint: true },
     },
     wrap("get_file", async ({ link }: { link: string }) => {
-      const { fileId } = parse(link);
+      const { fileId } = await parse(link);
       const stub = stubFor(fileId);
       const state = await stub.getState();
       const tokens = await stub.getTokens();
@@ -229,7 +256,7 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
       annotations: { readOnlyHint: true },
     },
     wrap("get_frame", async ({ link }: { link: string }, ev) => {
-      const { fileId, frameId, elementIds = [] } = parse(link);
+      const { fileId, frameId, elementIds = [] } = await parse(link);
       if (!frameId) throw new Error("That's a file link. Use get_file, or pass a frame link.");
       // the person pointed at something on the canvas and pasted the link back: the core loop
       if (elementIds.length) ev.detail = "element";
@@ -267,7 +294,7 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
       },
     },
     wrap("start_frame", async (a: { link: string; lock?: string; name?: string; task: string; width?: number }, ev) => {
-      const { fileId, frameId } = parse(a.link);
+      const { fileId, frameId } = await parse(a.link);
       ev.detail = !frameId ? "new" : a.lock ? "renew" : "edit";
       const { frame, lock } = await stubFor(fileId).startFrame({ frameId, name: a.name, task: a.task, width: a.width, lock: a.lock });
       return text({
@@ -296,7 +323,7 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
       },
     },
     wrap("write_frame", async (a: { link: string; html: string; lock?: string; name?: string; base_version?: number; width?: number }, ev) => {
-      const { fileId, frameId } = parse(a.link);
+      const { fileId, frameId } = await parse(a.link);
       ev.detail = frameId ? "edit" : "new";
       ev.size = a.html.length;
       const stub = stubFor(fileId);
@@ -341,7 +368,7 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
       },
     },
     wrap("update_tokens", async ({ link, css }: { link: string; css: string }) => {
-      const { fileId } = parse(link);
+      const { fileId } = await parse(link);
       const { version } = await stubFor(fileId).updateTokens(css);
       const both = /light-dark\(|prefers-color-scheme|\[data-theme/i.test(css.replace(/\/\*[\s\S]*?\*\//g, ""));
       return text({ tokens_version: version, ...(both ? {} : { warning: "Only one color scheme defined." }) });
@@ -356,7 +383,7 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
       inputSchema: { link: z.string(), lock: z.string() },
     },
     wrap("release_frame", async ({ link, lock }: { link: string; lock: string }) => {
-      const { fileId, frameId } = parse(link);
+      const { fileId, frameId } = await parse(link);
       if (!frameId) throw new Error("Pass a frame link.");
       await stubFor(fileId).releaseFrame(frameId, lock);
       return text("Released.");
@@ -372,7 +399,7 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
       annotations: { destructiveHint: true },
     },
     wrap("delete_frame", async ({ link, lock }: { link: string; lock?: string }) => {
-      const { fileId, frameId } = parse(link);
+      const { fileId, frameId } = await parse(link);
       if (!frameId) throw new Error("Pass a frame link.");
       await stubFor(fileId).deleteFrame(frameId, lock);
       return text("Deleted.");
@@ -392,7 +419,7 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
       },
     },
     wrap("write_notes", async ({ link, markdown, base_version }: { link: string; markdown: string; base_version?: number }, ev) => {
-      const { fileId, frameId } = parse(link);
+      const { fileId, frameId } = await parse(link);
       if (!frameId) throw new Error("Pass a frame link: notes belong to one frame.");
       const stub = stubFor(fileId);
       ev.size = markdown.length;
@@ -423,7 +450,7 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
       annotations: { readOnlyHint: true },
     },
     wrap("get_comments", async ({ link, status = "open" }: { link: string; status?: "open" | "resolved" | "all" }, ev) => {
-      const { fileId, frameId, elementIds = [], commentId } = parse(link);
+      const { fileId, frameId, elementIds = [], commentId } = await parse(link);
       const stub = stubFor(fileId);
       let threads: Thread[];
       if (commentId) {
@@ -458,7 +485,7 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
       },
     },
     wrap("comment", async ({ link, text: body, resolve }: { link: string; text?: string; resolve?: boolean }, ev) => {
-      const { fileId, frameId, elementId, commentId } = parse(link);
+      const { fileId, frameId, elementId, commentId } = await parse(link);
       const stub = stubFor(fileId);
       if (commentId) {
         if (!body?.trim() && resolve === undefined) throw new Error("Pass text to reply, resolve to resolve or reopen, or both.");
@@ -504,8 +531,8 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
       _meta: { ui, "ui/resourceUri": PREVIEW_URI },
     },
     wrap("show_design", async ({ link }: { link: string }, ev) => {
-      const { fileId, frameId, elementIds = [] } = parse(link);
-      const state = await previewState(stubFor(fileId), fileId, origin);
+      const { fileId, frameId, elementIds = [] } = await parse(link);
+      const state = await previewState(stubFor(fileId), fileId, origin + base, !access);
       const start = state.frames.find((f) => f.id === frameId) ?? state.frames[0];
       ev.detail = frameId ? "frame" : "file";
       ev.size = state.frames.length;
@@ -537,11 +564,11 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
       _meta: { ui: { visibility: ["app"] } },
     },
     wrap("preview", async ({ link, frame, theme = "light" }: { link: string; frame?: string; theme?: "light" | "dark" }, ev) => {
-      const { fileId } = parse(link);
+      const { fileId } = await parse(link);
       const stub = stubFor(fileId);
       ev.detail = frame ? "frame" : "state";
       ev.quiet = !frame;
-      const state = await previewState(stub, fileId, origin);
+      const state = await previewState(stub, fileId, origin + base, !access);
       const rendered = frame ? await previewFrame(stub, frame, theme) : undefined;
       if (rendered) ev.size = rendered.html.length;
       return {
@@ -555,7 +582,7 @@ function buildServer(env: Env, request: Request, ctx: ExecutionContext) {
 }
 
 /** Stateless Streamable HTTP: a fresh server + transport per request. State lives in the Durable Objects. */
-export async function handleMcp(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+export async function handleMcp(request: Request, env: Env, ctx: ExecutionContext, access?: Access): Promise<Response> {
   if (request.method === "GET" || request.method === "DELETE") {
     // no server-initiated stream in stateless mode
     return new Response(null, { status: 405, headers: { Allow: "POST" } });
@@ -579,7 +606,7 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
       })
       .catch(() => {}),
   );
-  const server = buildServer(env, request, ctx);
+  const server = buildServer(env, request, ctx, access);
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,

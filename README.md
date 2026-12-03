@@ -6,13 +6,25 @@ No design tooling on purpose. No layers, shapes, or pen. The canvas renders and 
 
 Live: https://divsandspans.com · MCP at `https://divsandspans.com/mcp` (the original `divs-and-spans.arvindang.workers.dev` still works; `www` redirects to the apex)
 
+## Pricing
+
+- **Free, $0.** Files at public links, no sign-in. Anyone with a link can view and edit, and agents have no usage caps.
+- **Team, $99/month for the whole team.** A private workspace with unlimited people and agents, and its own MCP server that agents sign in to. 14 days free without a card. See [Team workspaces](#team-workspaces).
+
+The home page shows both at `/#pricing`.
+
 ## Run it
 
 ```sh
 npm install
+npm run db:migrate   # once, and after pulling new migrations/: sets up the local D1 database
 npm run dev          # http://localhost:8787  ·  MCP at http://localhost:8787/mcp
 npm run smoke        # in a second terminal: drives the MCP server end to end
 ```
+
+Team workspaces sign people in with an emailed link. Under `npm run dev` no mail is sent: the sign-in page shows the link instead.
+
+Billing needs three Stripe settings, in `.dev.vars` locally and as secrets in production (`npx wrangler secret put <NAME>`): `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID` (the $99/month price) and `STRIPE_WEBHOOK_SECRET`. The webhook endpoint is `https://<host>/api/stripe/webhook` with the events `checkout.session.completed` and `customer.subscription.created`, `.updated` and `.deleted`. Locally, `stripe listen --forward-to localhost:8787/api/stripe/webhook` prints the signing secret to use; smoke signs its own test events with whatever `.dev.vars` holds.
 
 Deploy to Cloudflare:
 
@@ -21,7 +33,7 @@ npx wrangler login
 npm run deploy       # prints https://divs-and-spans.<you>.workers.dev
 ```
 
-The live site deploys itself: every push to `main` runs `.github/workflows/deploy.yml`, which typechecks, runs `wrangler deploy`, and then runs the smoke test against https://divsandspans.com. Pull requests get the typecheck only. The workflow needs a `CLOUDFLARE_API_TOKEN` secret (the "Edit Cloudflare Workers" token template) and a `CLOUDFLARE_ACCOUNT_ID` repo variable.
+The live site deploys itself: every push to `main` runs `.github/workflows/deploy.yml`, which typechecks, applies D1 migrations, runs `wrangler deploy`, and then runs the smoke test against https://divsandspans.com. Pull requests get the typecheck only. The workflow needs a `CLOUDFLARE_API_TOKEN` secret (the "Edit Cloudflare Workers" token template plus D1 Edit) and a `CLOUDFLARE_ACCOUNT_ID` repo variable.
 
 Then in Claude: **Settings → Connectors → Add custom connector** → `https://divs-and-spans.<you>.workers.dev/mcp`. Paste a file link into a chat with a task.
 
@@ -56,7 +68,7 @@ Canvas (web/) ──► /api/files/:id/...  ──►  DesignFile Durable Object
 
 ## Analytics
 
-Events go to Workers Analytics Engine (dataset `divs_and_spans_events`, layout in `src/analytics.ts`): every MCP tool call (outcome, latency, bytes, lint warnings), MCP client connects, files created, people's comment actions (create, reply, resolve, …; never the text), and one event per canvas connection with an anonymous random viewer id, time open and engaged time (visible tab, input in the last 2 minutes). File ids are hashed before they're written, and frame HTML is never recorded.
+Events go to Workers Analytics Engine (dataset `divs_and_spans_events`, layout in `src/analytics.ts`): every MCP tool call (outcome, latency, bytes, lint warnings), MCP client connects, files created, people's comment actions (create, reply, resolve, …; never the text), team account events (sign-ins, workspaces, joins, agent approvals, checkout and subscription status; no ids or emails), and one event per canvas connection with an anonymous random viewer id, time open and engaged time (visible tab, input in the last 2 minutes). File ids are hashed before they're written, and frame HTML is never recorded.
 
 ```sh
 CF_ACCOUNT_ID=… CF_API_TOKEN=… npm run weekly   # token needs Account Analytics: Read + Workers Scripts: Read
@@ -95,9 +107,20 @@ Every control shows its key as a keycap. On narrower screens the toolbar drops t
 
 Under 820px wide the tools move to a dock at the bottom: **Move** (one finger pans anywhere, two pinch to zoom, tap a frame to select it), **Select** (tap an element to select it and copy its link; frames scroll), **Flows**, **Notes** (the page: the selected frame's notes as a sheet above the dock), **Comment** (the speech bubble, with the open count: tap an element to comment, threads open as a sheet above the dock), a `‹ 2/5 ›` stepper that fits one frame at a time (tap the count to fit all), and **View** (theme, device, bezel, full height, zoom, Export, Connect). On touch, the pick bar has buttons in place of the modifier keys: **Parent** (Option-click), **+ Add** (Shift-click), **Go →** (follow the selected link), **Copy** and clear. The selected frame's Open ↗, Embed and Copy link sit above it. **Share** sends the selection's, frame's or file's link through the share sheet. **Trash** (in View) deletes the selected frame and restores deleted ones.
 
+## Team workspaces
+
+The paid tier: $99/month per workspace, unlimited people and agents, 14 days free without a card. Free files at `/f/` are unchanged.
+
+- **Sign-in.** People sign in at `/signin` with an emailed link (no passwords) and create workspaces at `/account`.
+- **Private files.** A workspace's files live at `/w/<workspace>`, and `/w/<workspace>/f/<file>` opens only for signed-in members. The public `/f/` link form can't reach them, even with the file id.
+- **People.** `/w/<workspace>/settings` has an invite link (`/join/<token>`; owners can replace or turn it off), an optional rule that anyone with the owner's email domain can join, and owner/member roles.
+- **Agents.** Each workspace has its own MCP server, `/w/<workspace>/mcp` (the workspace page shows it with a Copy button). It uses OAuth the way MCP clients expect: the first call answers 401 pointing at `/.well-known/oauth-protected-resource/w/<workspace>/mcp`, the client registers itself at `/oauth/register`, and a member approves it on `/oauth/authorize`. The agent then works on that workspace's files as that member, with the same tools as `/mcp`, and loses access the moment they leave. It can't open public files or another workspace's, and `/mcp` points private links at the right server.
+- **Billing.** Owners subscribe from the workspace's settings through Stripe Checkout (days left on the trial carry over), then manage the card, invoices and cancellation in Stripe's customer portal. Stripe reports back through the webhook at `/api/stripe/webhook`.
+- **Read-only.** When the trial or subscription ends, nobody can change the workspace's files, people or agents. Everyone can still open, read and export them, and subscribing makes them editable again. A failed payment doesn't lock anything while Stripe retries.
+
 ## Not in the MVP yet
 
-Auth (file ids are unguessable capability URLs for now; anyone with a link can edit or comment) · comment notifications, mentions and reactions · pasted images (R2) · screenshots for the agent · frame reordering on the canvas.
+Auth on free files (file ids are unguessable capability URLs; anyone with a link can edit or comment; teams use a workspace for privacy) · a list of a workspace's connected agents to revoke one by one · an owner switch for embeds of private files · comment notifications, mentions and reactions · pasted images (R2) · screenshots for the agent · frame reordering on the canvas.
 
 ## License
 

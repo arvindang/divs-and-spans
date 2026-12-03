@@ -4,6 +4,8 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { strFromU8, unzipSync } from "fflate";
+import { createHash, createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
 
 const base = process.argv[2] || "http://localhost:8787";
 const client = new Client({ name: "smoke", version: "0" });
@@ -11,8 +13,8 @@ const client = new Client({ name: "smoke", version: "0" });
 const requestInit = { headers: { "User-Agent": "ds-test/smoke" } };
 await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit }));
 
-const call = async (name, args, expectError = false) => {
-  const res = await client.callTool({ name, arguments: args });
+const callOn = async (c, name, args, expectError = false) => {
+  const res = await c.callTool({ name, arguments: args });
   const text = res.content[0].text;
   if (!!res.isError !== expectError) throw new Error(`${name} ${expectError ? "should have failed" : "failed"}: ${text}`);
   try {
@@ -21,6 +23,7 @@ const call = async (name, args, expectError = false) => {
     return text;
   }
 };
+const call = (...a) => callOn(client, ...a);
 const fileIdOf = (link) => link.split("/").pop();
 const ok = (cond, msg) => {
   if (!cond) throw new Error(`✗ ${msg}`);
@@ -324,7 +327,7 @@ ok(zip["README.md"].includes("| 03-02-episode.html | Replay"), "export README li
   ok(view._meta?.ui?.csp?.connectDomains?.includes(new URL(file_link).origin), "the view asks to reach our origin for live updates");
   const shown = await client.callTool({ name: "show_design", arguments: { link: `${claim.frame_link}#${btnId}` } });
   const sc = shown.structuredContent;
-  ok(!shown.isError && sc.start === claim.frame_id && sc.focus[0] === btnId && sc.frames.length === 3 && sc.flows.length >= 2,
+  ok(!shown.isError && sc.socket?.endsWith(`/api/files/${fileIdOf(file_link)}/ws`) && sc.start === claim.frame_id && sc.focus[0] === btnId && sc.frames.length === 3 && sc.flows.length >= 2,
     "show_design opens on the linked frame with its element in focus, the file's frames and flows");
   ok(JSON.parse(shown.content[0].text).showing.link === claim.frame_link, "and tells clients without apps where to look");
   const pv = (await client.callTool({ name: "preview", arguments: { link: file_link, frame: claim.frame_id, theme: "dark" } })).structuredContent;
@@ -342,6 +345,130 @@ ok(zip["README.md"].includes("| 03-02-episode.html | Replay"), "export README li
   ok((await call("get_file", { link: file_link }, true)).includes("was deleted"), "the agent hears the file was deleted");
   ok((await rest("/tokens.css")).status === 410, "the file's other routes are closed while it's in the trash");
   ok((await rest("/restore", "POST")).ok && (await call("get_file", { link: file_link })).frames.length === 3, "anyone with the link restores the file, frames and all");
+}
+
+// 9. a workspace's own MCP server: OAuth sign-in, private links, and no way across
+{
+  const rand = Math.random().toString(36).slice(2, 10).padEnd(8, "0");
+  const post = (path, body, headers = {}) =>
+    fetch(`${base}${path}`, { method: "POST", headers: { "Content-Type": "application/json", "User-Agent": "ds-test/smoke", ...headers }, body: JSON.stringify(body) });
+  const started = await (await post("/api/auth/start", { email: `smoke-${rand}@example.com` })).json();
+  if (!started.devLink) console.log("- skipped the workspace pass: this host emails sign-in links");
+  else {
+    const fin = await post("/api/auth/finish", { token: new URL(started.devLink, base).searchParams.get("token") });
+    const cookie = fin.headers.get("set-cookie").split(";")[0];
+    const slug = `smoke-${rand}`;
+    ok((await post("/api/workspaces", { name: "Smoke", slug }, { Cookie: cookie })).status === 201, `signed in and made workspace ${slug}`);
+    const mcpUrl = `${base}/w/${slug}/mcp`;
+    const rpc = (headers = {}) => fetch(mcpUrl, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...headers }, body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' });
+    const bare = await rpc();
+    const challenge = bare.headers.get("www-authenticate") ?? "";
+    ok(bare.status === 401 && /resource_metadata="[^"]+"/.test(challenge), "the workspace MCP answers 401 and points at its metadata");
+    const prm = await (await fetch(challenge.match(/resource_metadata="([^"]+)"/)[1])).json();
+    ok(prm.resource === mcpUrl && prm.authorization_servers[0] === base, "protected-resource metadata names this site as the authorization server");
+    const as = await (await fetch(`${base}/.well-known/oauth-authorization-server`)).json();
+    ok(as.code_challenge_methods_supported.includes("S256") && as.registration_endpoint === `${base}/oauth/register`, "authorization-server metadata offers PKCE and registration");
+
+    const redirect = "http://127.0.0.1:33418/callback";
+    const regRes = await post("/oauth/register", { client_name: "Smoke agent", redirect_uris: [redirect] });
+    const reg = await regRes.json();
+    ok(regRes.status === 201 && reg.client_id && reg.token_endpoint_auth_method === "none", "an agent registers itself");
+    ok((await post("/oauth/register", { redirect_uris: ["javascript:alert(1)"] })).status === 400, "registration refuses script redirect URIs");
+
+    const verifier = rand.repeat(6);
+    const q = new URLSearchParams({
+      response_type: "code", client_id: reg.client_id, redirect_uri: redirect, state: "st8", resource: mcpUrl,
+      code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256",
+    });
+    ok((await fetch(`${base}/api/oauth/authorize?${q}`)).status === 401, "approving an agent needs a signed-in person");
+    const consent = await (await fetch(`${base}/api/oauth/authorize?${q}`, { headers: { Cookie: cookie } })).json();
+    ok(consent.client.name === "Smoke agent" && consent.client.returnsTo === "127.0.0.1:33418" && consent.workspaces.map((w) => w.slug).join() === slug,
+      "the consent page names the agent, where it returns to, and the workspace it asked for");
+    const other = new URLSearchParams(q);
+    other.set("redirect_uri", "https://evil.example/cb");
+    ok((await fetch(`${base}/api/oauth/authorize?${other}`, { headers: { Cookie: cookie } })).status === 400, "an unregistered redirect_uri is refused");
+    ok((await post("/api/oauth/authorize", { query: `?${q}` }, { Cookie: cookie, Origin: "https://evil.example" })).status === 403, "a cross-site approval is refused");
+    const approveOnce = async () => new URL((await (await post("/api/oauth/authorize", { query: `?${q}` }, { Cookie: cookie })).json()).redirect);
+    const cb = await approveOnce();
+    ok(cb.origin + cb.pathname === redirect && cb.searchParams.get("state") === "st8" && cb.searchParams.get("code"), "approving sends the browser back with a code and the state");
+
+    const form = (params) => fetch(`${base}/oauth/token`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(params) });
+    const exchange = (code, code_verifier = verifier) => form({ grant_type: "authorization_code", code, client_id: reg.client_id, redirect_uri: redirect, code_verifier });
+    ok((await exchange(cb.searchParams.get("code"), "x".repeat(48))).status === 400 && (await exchange(cb.searchParams.get("code"))).status === 400,
+      "a wrong PKCE verifier is refused, and spends the code");
+    const code = (await approveOnce()).searchParams.get("code");
+    const tok = await (await exchange(code)).json();
+    ok(tok.access_token && tok.refresh_token && tok.token_type === "Bearer", "the code and verifier buy an access token and a refresh token");
+    ok((await exchange(code)).status === 400, "a code works once");
+
+    const agent = new Client({ name: "smoke-workspace", version: "0" });
+    await agent.connect(new StreamableHTTPClientTransport(new URL(mcpUrl), { requestInit: { headers: { "User-Agent": "ds-test/smoke", Authorization: `Bearer ${tok.access_token}` } } }));
+    const wcall = (...a) => callOn(agent, ...a);
+    ok((await agent.listTools()).tools.length === tools.length && agent.getInstructions().includes("Smoke workspace"), "the workspace server has every tool and says which workspace it is");
+    const { file_link: privateLink } = await wcall("create_file", { name: "Private plan" });
+    ok(privateLink === `${base}/w/${slug}/f/${fileIdOf(privateLink)}`, `the agent makes a private file: ${privateLink}`);
+    const pf = await wcall("write_frame", { link: privateLink, name: "01 Roadmap", html: "<main><h1>Q3 roadmap</h1></main>" });
+    ok(pf.saved.frame_link.startsWith(`${privateLink}/`), "its frame links stay in the workspace");
+    const ws = (await agent.callTool({ name: "show_design", arguments: { link: pf.saved.frame_link } })).structuredContent;
+    ok(ws.file.link === privateLink && ws.frames[0].link === pf.saved.frame_link && ws.socket === null,
+      "show_design keeps workspace links and polls instead of the cookie-gated socket");
+    const list = await (await fetch(`${base}/w/${slug}/api/files`, { headers: { Cookie: cookie } })).json();
+    ok(list.files.some((f) => f.id === fileIdOf(privateLink) && f.name === "Private plan"), "the file is in the workspace's list for its members");
+    const render = await fetch(`${base}/w/${slug}/api/files/${fileIdOf(privateLink)}/frames/${fileIdOf(pf.saved.frame_link)}/render`, { headers: { Cookie: cookie } });
+    ok(render.ok && (await render.text()).includes("Q3 roadmap"), "members see the agent's frame on the canvas");
+    ok((await fetch(`${base}/w/${slug}/api/files/${fileIdOf(privateLink)}`)).status === 401, "signed out, the canvas API asks for sign-in");
+    ok((await fetch(`${base}/api/files/${fileIdOf(privateLink)}`)).status === 404, "the public API can't reach a private file by its id");
+    ok((await call("get_file", { link: privateLink }, true)).includes(`/w/${slug}/mcp`), "the public server points a private link at the workspace's server");
+    ok((await wcall("get_file", { link: file_link }, true)).includes("not found"), "the workspace server won't open a public file");
+    ok((await wcall("get_file", { link: privateLink.replace(`/w/${slug}/`, "/w/someone-else/") }, true)).includes("another workspace"), "or another workspace's link");
+    ok((await wcall("get_file", { link: fileIdOf(privateLink) })).file.name === "Private plan", "a bare file id works inside the workspace");
+
+    // billing: Stripe's webhook decides, and a lapsed workspace reads but doesn't write
+    let whsec = process.env.STRIPE_WEBHOOK_SECRET;
+    try {
+      whsec ??= readFileSync(new URL("../.dev.vars", import.meta.url), "utf8").match(/^STRIPE_WEBHOOK_SECRET=(.+)$/m)?.[1].trim();
+    } catch {}
+    if (!whsec) console.log("- skipped the billing checks: no STRIPE_WEBHOOK_SECRET in the environment or .dev.vars");
+    else {
+      const detail = async () => (await (await fetch(`${base}/api/workspaces/${slug}`, { headers: { Cookie: cookie } })).json()).workspace;
+      const ws = await detail();
+      ok(ws.billing.state === "trial" && !ws.billing.readOnly && ws.billing.price === "$99/month", "a new workspace is on its free trial");
+      const now = Math.floor(Date.now() / 1000);
+      const hook = (event, secret = whsec) => {
+        const payload = JSON.stringify(event);
+        const t = Math.floor(Date.now() / 1000);
+        const sig = createHmac("sha256", secret).update(`${t}.${payload}`).digest("hex");
+        return fetch(`${base}/api/stripe/webhook`, { method: "POST", headers: { "Content-Type": "application/json", "Stripe-Signature": `t=${t},v1=${sig}` }, body: payload });
+      };
+      const sub = (status, created, extra = {}) => ({
+        type: "customer.subscription.updated", created,
+        data: { object: { id: `sub_smoke${rand}`, customer: `cus_smoke${rand}`, status, metadata: { workspace_id: ws.id }, items: { data: [{ current_period_end: now + 30 * 86400 }] }, ...extra } },
+      });
+      ok((await hook(sub("canceled", now), "whsec_wrong")).status === 400, "the webhook refuses an event it can't verify");
+      ok((await hook(sub("canceled", now))).ok, "a signed event is accepted");
+      const lapsed = await detail();
+      ok(lapsed.billing.state === "ended" && lapsed.billing.readOnly, "a cancelled subscription turns the workspace read-only");
+      ok((await wcall("write_frame", { link: privateLink, name: "02 Late", html: "<main>late</main>" }, true)).includes("read-only"), "agents can't write to it");
+      ok((await wcall("get_file", { link: privateLink })).frames.length === 1, "but can still read it");
+      const api = (path, method = "GET", body) => fetch(`${base}/w/${slug}/api/files${path}`, { method, headers: { Cookie: cookie, "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
+      ok((await api(`/${fileIdOf(privateLink)}`, "PATCH", { name: "Renamed" })).status === 402 && (await api("", "POST", { name: "New" })).status === 402, "people can't change or create files");
+      ok((await api(`/${fileIdOf(privateLink)}/export.zip`)).ok, "and can still export them");
+      ok((await hook(sub("active", now - 60))).ok && (await detail()).billing.readOnly, "an older event arriving late changes nothing");
+      ok((await hook(sub("active", now + 1))).ok, "a renewed subscription arrives");
+      const back = await detail();
+      ok(back.billing.state === "active" && !back.billing.readOnly && back.billing.periodEnd > Date.now(), "the workspace is active again, paid through next month");
+      ok((await wcall("write_frame", { link: privateLink, name: "02 Back", html: "<main>back</main>" })).saved, "and agents write again");
+      ok((await post(`/api/workspaces/${slug}/billing/checkout`, {}, { Cookie: cookie })).status === 409, "checkout won't start a second subscription");
+    }
+    await agent.close();
+
+    const ref = await (await form({ grant_type: "refresh_token", refresh_token: tok.refresh_token, client_id: reg.client_id })).json();
+    ok(ref.access_token && ref.refresh_token !== tok.refresh_token, "a refresh token buys a new pair");
+    ok((await form({ grant_type: "refresh_token", refresh_token: tok.refresh_token, client_id: reg.client_id })).status === 400, "and is spent");
+    ok((await rpc({ Authorization: `Bearer ${ref.access_token}` })).ok, "the new access token works");
+    const elsewhere = await fetch(`${base}/w/someone-else/mcp`, { method: "POST", headers: { Authorization: `Bearer ${ref.access_token}` }, body: "{}" });
+    ok(elsewhere.status === 401 && elsewhere.headers.get("www-authenticate").includes('error="invalid_token"'), "a token works only in its own workspace");
+  }
 }
 
 console.log(`\nAll good. Open ${withFlows.frames[0].link}`);

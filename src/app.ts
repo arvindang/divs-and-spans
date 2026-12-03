@@ -15,20 +15,23 @@ export const APP_MIME = "text/html;profile=mcp-app";
 /** What the preview needs to draw a file: frames in canvas order and the flows between them. */
 export interface PreviewState {
   file: { id: string; name: string; link: string };
+  /** The canvas socket for live updates; null for workspace files, whose socket needs a session cookie the host's iframe won't send. */
+  socket: string | null;
   tokensVersion: number;
   frames: { id: string; name: string; version: number; width: number | null; status: string; link: string }[];
   flows: { from: string; element: string; to: string; toElement: string | null }[];
 }
 
-export async function previewState(stub: DurableObjectStub<DesignFile>, fileId: string, origin: string): Promise<PreviewState> {
+export async function previewState(stub: DurableObjectStub<DesignFile>, fileId: string, base: string, live: boolean): Promise<PreviewState> {
   const state = await stub.getState();
   const { flows } = await stub.getFlows();
   const frames = state.frames.filter((f) => f.hasContent);
   const ids = new Set(frames.map((f) => f.id));
   return {
-    file: { id: fileId, name: state.name, link: `${origin}/f/${fileId}` },
+    file: { id: fileId, name: state.name, link: `${base}/f/${fileId}` },
+    socket: live ? `${base.replace(/^http/, "ws")}/api/files/${fileId}/ws` : null,
     tokensVersion: state.tokensVersion,
-    frames: frames.map((f) => ({ id: f.id, name: f.name, version: f.version, width: f.width, status: f.status, link: `${origin}/f/${fileId}/${f.id}` })),
+    frames: frames.map((f) => ({ id: f.id, name: f.name, version: f.version, width: f.width, status: f.status, link: `${base}/f/${fileId}/${f.id}` })),
     flows: flows.filter((f) => ids.has(f.from) && ids.has(f.to)).map((f) => ({ from: f.from, element: f.element, to: f.to, toElement: f.to_element ?? null })),
   };
 }

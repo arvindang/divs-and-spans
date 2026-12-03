@@ -4,6 +4,9 @@ import { newFileId } from "./ids";
 import { renderForCanvas } from "./html";
 import { buildExport } from "./export";
 import { countryOf, track } from "./analytics";
+import { addFile, crossSite, fileChanged, handleAccounts, HttpError, listFiles, workspaceAccess } from "./accounts";
+import { agentAccess, handleOAuth, unauthorized } from "./oauth";
+import { READ_ONLY_MESSAGE, stripeWebhook } from "./billing";
 
 export { DesignFile };
 
@@ -11,6 +14,16 @@ export interface Env {
   DESIGN_FILES: DurableObjectNamespace<DesignFile>;
   ASSETS: Fetcher;
   EVENTS?: AnalyticsEngineDataset;
+  DB: D1Database;
+  EMAIL: SendEmail;
+  /** The sign-in address, on a domain set up in Cloudflare Email Service. Defaults to signin@divsandspans.com. */
+  EMAIL_FROM?: string;
+  /** Set only by `npm run dev`: sign-in links come back in the response instead of by email. */
+  DEV?: string;
+  /** Stripe (secrets): the API key, the $99/month price and the webhook's signing secret. Billing answers 503 without them. */
+  STRIPE_SECRET_KEY?: string;
+  STRIPE_PRICE_ID?: string;
+  STRIPE_WEBHOOK_SECRET?: string;
 }
 
 const json = (data: unknown, status = 200) =>
@@ -35,7 +48,7 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const res = await route(request, env, ctx);
     const path = new URL(request.url).pathname;
-    if (res.status === 101 || !(path.startsWith("/f/") || path.startsWith("/api/") || path.startsWith("/e/"))) return res;
+    if (res.status === 101 || !/^\/(f|api|e|w|join)\/|^\/(signin|account|oauth\/authorize)$/.test(path)) return res;
     const out = new Response(res.body, res);
     for (const [k, v] of Object.entries(PRIVATE_HEADERS)) out.headers.set(k, v);
     return out;
@@ -53,13 +66,32 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   }
 
   if (path === "/mcp" || path.startsWith("/mcp/")) return handleMcp(request, env, ctx);
+  // a workspace's own MCP server: the agent works there as the member who approved it (src/oauth.ts)
+  const wm = path.match(/^\/w\/([a-z0-9-]+)\/mcp\/?$/);
+  if (wm) {
+    const access = await agentAccess(request, env, wm[1]).catch(() => null);
+    if (!access) return unauthorized(url.origin, wm[1], !!request.headers.get("Authorization"));
+    return handleMcp(request, env, ctx, access);
+  }
+  if (path === "/api/stripe/webhook" && request.method === "POST") return stripeWebhook(request, env, ctx);
+  const oauth = await handleOAuth(request, env, ctx, url);
+  if (oauth) return oauth;
+
+  // team workspaces: sign-in, the account page, a workspace's settings and invite links share one page
+  if (/^\/(signin|account|oauth\/authorize)\/?$|^\/w\/[a-z0-9-]+\/settings\/?$|^\/join\/[a-z0-9]+\/?$/.test(path)) {
+    return env.ASSETS.fetch(new Request(new URL("/account", url), request));
+  }
+  // the workspace's home (its files) is the same page; it asks /w/<slug>/api/files
+  if (/^\/w\/[a-z0-9-]+\/?$/.test(path)) return env.ASSETS.fetch(new Request(new URL("/account", url), request));
+  const accounts = await handleAccounts(request, env, ctx, url);
+  if (accounts) return accounts;
+  const w = path.match(/^\/w\/([a-z0-9-]+)(\/(?:f|api)\/.*|\/api\/files)$/);
+  if (w) return workspaceRoutes(request, env, ctx, url, w[1], w[2]);
 
   // Canvas page for /f/<file> and /f/<file>/<frame>
   if (/^\/f\/[a-z0-9]+(\/[a-z0-9]+)?\/?$/.test(path)) {
     return env.ASSETS.fetch(new Request(new URL("/canvas", url), request));
   }
-
-  const stub = (fileId: string) => env.DESIGN_FILES.get(env.DESIGN_FILES.idFromName(fileId));
 
   try {
     if (path === "/oembed") return oembed(url);
@@ -92,7 +124,89 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       return renderFrame(html, `${base}/tokens.css?v=${tokensVersion}`, url);
     }
 
-    if (path === "/api/files" && request.method === "POST") {
+  } catch (e) {
+    return errorResponse(e);
+  }
+
+  return (await fileRoutes(request, env, ctx, url, path, PUBLIC)) ?? env.ASSETS.fetch(request);
+}
+
+const errorResponse = (e: unknown) => {
+  const message = e instanceof Error ? e.message : String(e);
+  if (e instanceof HttpError) return json({ error: message }, e.status);
+  return json({ error: message }, /version conflict/i.test(message) ? 409 : /not found|invalid/i.test(message) ? 404 : /was deleted/i.test(message) ? 410 : /another browser/i.test(message) ? 403 : 400);
+};
+
+/**
+ * Where a file lives. Public files are at /f/<file> and their Durable Object is
+ * named by the file id alone. A workspace's are at /w/<slug>/f/<file> and named
+ * w/<workspace id>/<file id>, so the public routes can't reach one even with its id.
+ */
+interface Scope {
+  /** "" or /w/<slug>: put in front of /f/ and /api/ paths. */
+  base: string;
+  name: (fileId: string) => string;
+}
+const PUBLIC: Scope = { base: "", name: (id) => id };
+
+/** /w/<slug>/f/... and /w/<slug>/api/...: signed-in members only, then the same handlers as public files. */
+async function workspaceRoutes(request: Request, env: Env, ctx: ExecutionContext, url: URL, slug: string, rest: string): Promise<Response> {
+  const page = /^\/f\/[a-z0-9]+(\/[a-z0-9]+)?\/?$/.test(rest);
+  const fileId = rest.match(/^\/(?:api\/files|f)\/([a-z0-9]+)/)?.[1] ?? "";
+  try {
+    if (crossSite(request, url) || (request.headers.get("Upgrade") && request.headers.get("Origin") !== url.origin))
+      throw new HttpError(403, "Cross-site request refused.");
+    const access = await workspaceAccess(request, env, slug, page ? "" : fileId);
+    const scope: Scope = { base: `/w/${slug}`, name: (id) => `w/${access.workspace.id}/${id}` };
+    // the canvas page says "not found" itself when the file isn't here
+    if (page) return env.ASSETS.fetch(new Request(new URL("/canvas", url), request));
+    // after the trial or subscription ends, files can still be read and exported, not changed
+    if (access.workspace.readOnly && request.method !== "GET") throw new HttpError(402, READ_ONLY_MESSAGE);
+
+    if (rest === "/api/files") {
+      if (request.method === "GET") return json({ workspace: access.workspace, role: access.role, files: await listFiles(env, access) });
+      if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+      const body = (await request.json().catch(() => ({}))) as { name?: string };
+      const id = newFileId();
+      const name = String(body.name || "Untitled").trim().slice(0, 120) || "Untitled";
+      await addFile(env, access, id, name);
+      const state = await env.DESIGN_FILES.get(env.DESIGN_FILES.idFromName(scope.name(id))).init(id, name);
+      ctx.waitUntil(track(env, { event: "create", name: "workspace", fileId: id, country: countryOf(request) }));
+      return json({ ...state, path: `${scope.base}/f/${id}` }, 201);
+    }
+
+    if (!access.hasFile) throw new HttpError(404, "File not found.");
+    const res = await fileRoutes(request, env, ctx, url, rest, scope);
+    if (!res) return json({ error: "Not found" }, 404);
+    if (request.method !== "GET" && res.ok) {
+      const whole = rest === `/api/files/${fileId}`;
+      const change =
+        whole && request.method === "PATCH"
+          ? { name: ((await res.clone().json()) as { name: string }).name }
+          : whole && request.method === "DELETE"
+            ? { deleted: true }
+            : rest === `/api/files/${fileId}/restore`
+              ? { deleted: false }
+              : {};
+      ctx.waitUntil(fileChanged(env, access, fileId, change));
+    }
+    return res;
+  } catch (e) {
+    if (page && e instanceof HttpError) {
+      if (e.status === 401) return Response.redirect(`${url.origin}/signin?next=${encodeURIComponent(url.pathname)}`, 302);
+      // the account page explains it, the same way for a missing workspace and one you aren't in
+      return env.ASSETS.fetch(new Request(new URL("/account", url), request));
+    }
+    return errorResponse(e);
+  }
+}
+
+/** The file API and frame renders, for a public file or a workspace's. Null when nothing matches. */
+async function fileRoutes(request: Request, env: Env, ctx: ExecutionContext, url: URL, path: string, scope: Scope): Promise<Response | null> {
+  const stub = (fileId: string) => env.DESIGN_FILES.get(env.DESIGN_FILES.idFromName(scope.name(fileId)));
+  try {
+    // workspaces create theirs in workspaceRoutes, which lists them in D1 first
+    if (path === "/api/files" && request.method === "POST" && !scope.base) {
       const body = (await request.json().catch(() => ({}))) as { name?: string };
       const id = newFileId();
       const state = await stub(id).init(id, (body.name || "Untitled").slice(0, 120));
@@ -212,7 +326,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
       const s = stub(fileId);
       // path too: the canvas builds the link from its own origin (wrangler dev sees the custom domain here)
       const link = (key: string | null) => {
-        const path = key ? `/e/${env.DESIGN_FILES.idFromName(fileId)}/${key}` : null;
+        const path = key ? `/e/${env.DESIGN_FILES.idFromName(scope.name(fileId))}/${key}` : null;
         return { url: path && `${url.origin}${path}`, path };
       };
       if (request.method === "GET") return json(link(await s.getEmbed(frameId)));
@@ -242,7 +356,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     m = path.match(/^\/api\/files\/([a-z0-9]+)\/export\.zip$/);
     if (m) {
       const data = await stub(m[1]).getExport();
-      const { zip, filename } = await buildExport({ origin: url.origin, ...data });
+      const { zip, filename } = await buildExport({ origin: url.origin, base: scope.base, ...data });
       ctx.waitUntil(track(env, { event: "export", name: "canvas", fileId: data.id, detail: String(data.frames.length), country: countryOf(request), size: zip.byteLength }));
       return new Response(zip, {
         headers: {
@@ -263,14 +377,12 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
         return new Response(frame.html, { headers: { "Content-Type": "text/plain; charset=utf-8" } });
       }
       const { version } = await s.getTokens();
-      return renderFrame(frame.html, `/api/files/${fileId}/tokens.css?v=${version}`, url);
+      return renderFrame(frame.html, `${scope.base}/api/files/${fileId}/tokens.css?v=${version}`, url);
     }
   } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
-    return json({ error: message }, /version conflict/i.test(message) ? 409 : /not found|invalid/i.test(message) ? 404 : /was deleted/i.test(message) ? 410 : /another browser/i.test(message) ? 403 : 400);
+    return errorResponse(e);
   }
-
-  return env.ASSETS.fetch(request);
+  return null;
 }
 
 function renderFrame(html: string, tokensHref: string, url: URL) {

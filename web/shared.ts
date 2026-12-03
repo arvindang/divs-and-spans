@@ -111,7 +111,12 @@ export interface Recent {
   name: string;
   at: number;
 }
+/** "" on the public canvas, /w/<slug> inside a workspace: goes in front of every /f/ and /api/files path. */
+export const scope = location.pathname.match(/^\/w\/[a-z0-9-]+(?=\/)/)?.[0] ?? "";
+
+/** The home page's recent list is public files only; a workspace lists its own. */
 export function rememberFile(id: string, name: string) {
+  if (scope) return;
   const list = prefs.get<Recent[]>("recent", []).filter((r) => r.id !== id);
   list.unshift({ id, name, at: Date.now() });
   prefs.set("recent", list.slice(0, 12));

@@ -1,4 +1,4 @@
-import { $, commenter, escapeHtml, toast, viewerId } from "./shared";
+import { $, commenter, escapeHtml, scope, toast, viewerId } from "./shared";
 import { renderMarkdown } from "./markdown";
 
 // mirrors src/design-file.ts
@@ -59,7 +59,7 @@ export function initNotes(host: NotesHost) {
   let saving = false;
 
   const api = async (id: string, method = "GET", body?: unknown): Promise<FrameNotes> => {
-    const res = await fetch(`/api/files/${host.fileId}/frames/${id}/notes`, {
+    const res = await fetch(`${scope}/api/files/${host.fileId}/frames/${id}/notes`, {
       method,
       headers: body ? { "Content-Type": "application/json" } : undefined,
       body: body ? JSON.stringify(body) : undefined,

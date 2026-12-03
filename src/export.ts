@@ -6,6 +6,8 @@ import type { FrameSummary } from "./design-file";
 
 interface ExportInput {
   origin: string;
+  /** "" for a public file, /w/<slug> for a workspace's. */
+  base?: string;
   id: string;
   name: string;
   tokens: string;
@@ -50,7 +52,7 @@ async function rewriteFrameLinks(html: string, fileId: string, frameId: string, 
 export async function buildExport(input: ExportInput): Promise<{ zip: Uint8Array; filename: string }> {
   const folder = slugify(input.name) || input.id;
   const fileNames = new Map(input.frames.map((f, i) => [f.id, frameFileName(f, i, "html")]));
-  const fileLink = `${input.origin}/f/${input.id}`;
+  const fileLink = `${input.origin}${input.base ?? ""}/f/${input.id}`;
 
   const files: Record<string, Uint8Array> = {
     "tokens.css": strToU8(input.tokens),
@@ -160,6 +162,6 @@ ${flowRows ? `| From | Element | To |\n| --- | --- | --- |\n${flowRows}` : "No l
 
 ## Keep designing on the canvas
 
-To change the design rather than build from it, connect an MCP client to \`${input.origin}/mcp\` (Streamable HTTP) and call \`get_file\` with the live file link above.
+To change the design rather than build from it, connect an MCP client to \`${input.origin}${input.base ?? ""}/mcp\` (Streamable HTTP) and call \`get_file\` with the live file link above.
 `.replace(/\n{3,}/g, "\n\n");
 }
